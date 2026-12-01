@@ -29,6 +29,7 @@ from ..services.providers.ytdlp import (
 )
 from ..services.wechat_channels_media import fetch_wechat_channels_media as _fetch_media
 from ..services.wechat_channels_crypto import KEYSTREAM_SIZE, generate_keystream, xor_chunk
+from ..utils.http_client import OutboundTargetError, send_outbound
 
 router = APIRouter(dependencies=[Depends(verify_api_key)])
 
@@ -94,14 +95,13 @@ async def _open_cdn_stream_httpx(
         headers["Range"] = range_header
     client: Optional[httpx.AsyncClient] = httpx.AsyncClient(
         timeout=timeout,
-        follow_redirects=True,
         headers={
             "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
         },
     )
     try:
         request = client.build_request("GET", url, headers=headers)
-        response = await client.send(request, stream=True)
+        response, _ = await send_outbound(client, request, stream=True)
         stream = _HttpxCdnStream(client, response)
         client = None
         return stream
@@ -591,7 +591,7 @@ async def stream_wechat_channels(sph_code: str, request: Request):
         if exc.status_code == 416:
             raise _416_from_cdn(exc.content_range) from exc
         raise _json_http_error(502, str(exc)) from exc
-    except UpstreamDisconnected as exc:
+    except (UpstreamDisconnected, OutboundTargetError, httpx.TooManyRedirects) as exc:
         raise _json_http_error(502, str(exc)) from exc
 
     media = state["media"]
@@ -660,22 +660,21 @@ def _playlist_uris(text: str) -> list[str]:
     ]
 
 
-async def _fetch_text(url: str, headers: dict) -> str:
+async def _fetch_text(url: str, headers: dict) -> tuple[str, str]:
     try:
         async with httpx.AsyncClient(
             timeout=_http_timeout(),
-            follow_redirects=True,
             headers=headers,
             **_proxy_client_kwargs(),
         ) as client:
-            resp = await client.get(url)
+            resp, final_url = await send_outbound(client, client.build_request("GET", url))
     except httpx.HTTPError as exc:
         raise SegmentFetchError(
             f"playlist fetch failed: {redact_playlist_url(str(exc))}"
         ) from exc
     if resp.status_code >= 400:
         raise SegmentFetchError(f"playlist HTTP {resp.status_code}")
-    return resp.text
+    return resp.text, final_url
 
 
 async def _fetch_media_playlist(
@@ -683,26 +682,19 @@ async def _fetch_media_playlist(
 ) -> tuple[str, list[str]]:
     """现取最终 media playlist：返回（playlist 全文，绝对 URL 段列表）。
 
-    master playlist 跟随第一个 variant；相对 URL 按所在播放列表的基址解析
-    （urljoin）。ENDLIST 门禁由消费方（物化任务）基于返回的全文判断。
+    master playlist 跟随第一个 variant；相对 URL 按所在播放列表重定向后的最终地址解析。
+    ENDLIST 门禁由消费方（物化任务）基于返回的全文判断。
     """
-    text, base = await _fetch_text(playlist_url, headers), playlist_url
+    text, base = await _fetch_text(playlist_url, headers)
     if "#EXT-X-STREAM-INF" in text:
         variants = _playlist_uris(text)
         if not variants:
             raise SegmentFetchError("master playlist has no variant URI")
-        base = urljoin(playlist_url, variants[0])
-        text = await _fetch_text(base, headers)
+        text, base = await _fetch_text(urljoin(base, variants[0]), headers)
     segments = [urljoin(base, uri) for uri in _playlist_uris(text)]
     if not segments:
         raise SegmentFetchError("playlist has no segments")
     return text, segments
-
-
-async def _fetch_media_segments(playlist_url: str, headers: dict) -> list[str]:
-    """现取播放列表并解析分段子行（保留给非物化路径与解析测试的旧入口）。"""
-    _text, segments = await _fetch_media_playlist(playlist_url, headers)
-    return segments
 
 
 async def _stream_url_chunks(
@@ -717,18 +709,20 @@ async def _stream_url_chunks(
     if owns_client:
         client = httpx.AsyncClient(
             timeout=_http_timeout(),
-            follow_redirects=True,
             headers=headers,
             **_proxy_client_kwargs(),
         )
     try:
-        async with client.stream("GET", url) as resp:
+        resp, _ = await send_outbound(client, client.build_request("GET", url), stream=True)
+        try:
             if resp.status_code >= 400:
                 raise SegmentFetchError(f"segment HTTP {resp.status_code}")
             sent = 0
             async for chunk in resp.aiter_bytes(chunk_size):
                 sent += len(chunk)
                 yield chunk
+        finally:
+            await resp.aclose()
     finally:
         if owns_client:
             await client.aclose()
@@ -753,7 +747,6 @@ async def _pump_segments(
     try:
         async with httpx.AsyncClient(
             timeout=_http_timeout(),
-            follow_redirects=True,
             headers=headers,
             **_proxy_client_kwargs(),
         ) as client:

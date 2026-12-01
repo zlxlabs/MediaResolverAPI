@@ -4,11 +4,58 @@ HTTP客户端工具模块
 """
 
 import asyncio
+import ipaddress
+import socket
 from typing import Optional, Dict, Any
 import httpx
 from loguru import logger
 
 from ..core.config import settings
+
+
+class OutboundTargetError(httpx.RequestError):
+    """The destination could not be verified as globally reachable."""
+
+
+async def send_outbound(
+    client: httpx.AsyncClient, request: httpx.Request, *, stream: bool = False
+) -> tuple[httpx.Response, str]:
+    """Validate every destination before sending; return the final response and URL."""
+    for _ in range(client.max_redirects + 1):
+        url = request.url
+        if url.scheme not in {"http", "https"} or not url.raw_host:
+            raise OutboundTargetError("Outbound target must be an HTTP(S) URL", request=request)
+        try:
+            addresses = await asyncio.get_running_loop().getaddrinfo(
+                url.raw_host.decode("ascii"), url.port or (443 if url.scheme == "https" else 80),
+                type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP,
+            )
+        except socket.gaierror as exc:
+            raise OutboundTargetError("Outbound target DNS lookup failed", request=request) from exc
+        if not addresses:
+            raise OutboundTargetError("Outbound target has no addresses", request=request)
+        for *_, sockaddr in addresses:
+            address = ipaddress.ip_address(sockaddr[0])
+            if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+                address = address.ipv4_mapped
+            if not address.is_global or address.is_multicast or address.is_reserved or (
+                isinstance(address, ipaddress.IPv6Address) and address.is_site_local
+            ):
+                raise OutboundTargetError("Outbound target address is not global", request=request)
+
+        response = await client.send(request, stream=True, follow_redirects=False)
+        # Let HTTPX handle Location resolution, method changes and header stripping.
+        next_request = response.next_request
+        if next_request is None:
+            if not stream:
+                try:
+                    await response.aread()
+                finally:
+                    await response.aclose()
+            return response, str(response.url)
+        await response.aclose()
+        request = next_request
+    raise httpx.TooManyRedirects("Exceeded maximum allowed redirects.", request=request)
 
 
 class HTTPClient:
@@ -29,7 +76,6 @@ class HTTPClient:
         self.max_retries = max_retries
         self.client = httpx.AsyncClient(
             timeout=timeout,
-            follow_redirects=True,
             headers={
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
             }
@@ -112,10 +158,13 @@ class HTTPClient:
             try:
                 if attempt > 0:  # 只在重试时记录日志
                     logger.debug(f"重试{method}请求到 {url} (尝试 {attempt + 1}/{self.max_retries + 1})")
-                response = await self.client.request(method, url, **kwargs)
+                request = self.client.build_request(method, url, **kwargs)
+                response, _ = await send_outbound(self.client, request)
                 response.raise_for_status()
                 return response
 
+            except (OutboundTargetError, httpx.TooManyRedirects):
+                raise
             except httpx.HTTPError as e:
                 last_exception = e
 

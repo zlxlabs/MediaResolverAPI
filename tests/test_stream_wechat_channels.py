@@ -7,6 +7,7 @@ client disconnect, concurrency 429, memory bound, auth, TikHub 5xx JSON.
 from __future__ import annotations
 
 import asyncio
+import socket
 from pathlib import Path
 
 import httpx
@@ -864,27 +865,26 @@ async def test_pre_response_cancel_during_cdn_open_closes_client(
     settings.MAX_CONCURRENT_STREAMS = 1
     stream_mod.stream_limiter.reset()
     started = asyncio.Event()
-    clients: list[object] = []
+    clients: list[httpx.AsyncClient] = []
+    sent: list[httpx.Request] = []
     real_async_client = httpx.AsyncClient
 
-    class FakeAsyncClient:
-        def __init__(self, **kwargs):
-            self.closed = False
-            self.send_called = False
-            clients.append(self)
+    def resolve(host, port, *args):
+        assert (host, port) == ("cdn.test", 443)
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("8.8.8.8", port))]
 
-        def build_request(self, method, url, headers):
-            return object()
+    async def handle(request):
+        sent.append(request)
+        started.set()
+        await asyncio.Event().wait()
 
-        async def send(self, request, stream):
-            self.send_called = True
-            started.set()
-            await asyncio.Event().wait()
+    def cdn_client(**kwargs):
+        client = real_async_client(transport=httpx.MockTransport(handle), **kwargs)
+        clients.append(client)
+        return client
 
-        async def aclose(self):
-            self.closed = True
-
-    monkeypatch.setattr(stream_mod.httpx, "AsyncClient", FakeAsyncClient)
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+    monkeypatch.setattr(stream_mod.httpx, "AsyncClient", cdn_client)
     monkeypatch.setattr(
         stream_mod, "open_cdn_stream", stream_mod._open_cdn_stream_httpx
     )
@@ -905,9 +905,9 @@ async def test_pre_response_cancel_during_cdn_open_closes_client(
             with pytest.raises(asyncio.CancelledError):
                 await task
             assert stream_mod.stream_limiter.active == 0
-            opened = [client for client in clients if client.send_called]
-            assert len(opened) == 1
-            assert opened[0].closed is True
+            assert [str(request.url) for request in sent] == ["https://cdn.test/v1"]
+            assert len(clients) == 1
+            assert clients[0].is_closed
     finally:
         app.dependency_overrides.clear()
         stream_mod.stream_limiter.reset()
