@@ -395,16 +395,16 @@ class URLParser:
         try:
             import httpx
 
+            from ..utils.http_client import send_outbound
+
             # 创建临时的httpx客户端来解析短链
             async with httpx.AsyncClient(
                 timeout=30,
-                follow_redirects=True,
                 headers={
                     "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"
                 }
             ) as client:
-                response = await client.get(url)
-                final_url = str(response.url)
+                _, final_url = await send_outbound(client, client.build_request("GET", url))
                 logger.info(f"短链接解析: {url} -> {final_url}")
                 return final_url
 
