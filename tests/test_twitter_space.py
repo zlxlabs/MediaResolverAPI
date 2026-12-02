@@ -3,7 +3,10 @@
 流式端点行为在 tests/test_twitter_space_stream.py。
 """
 
+import asyncio
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -161,6 +164,86 @@ class TestYtdlpProvider:
             await _fetch(YtdlpProvider())
         assert "pscp.tv" not in str(exc_info.value)
         assert "redacted-playlist-url" in str(exc_info.value)
+
+    @pytest.mark.parametrize("queued_exit", ["timeout", "cancel"])
+    def test_abandoned_queue_entry_recovers_capacity(self, monkeypatch, queued_exit):
+        asyncio.run(self._assert_abandoned_queue_entry(monkeypatch, queued_exit))
+
+    async def _assert_abandoned_queue_entry(self, monkeypatch, queued_exit):
+        import app.services.providers.ytdlp as ytdlp_mod
+
+        gate = threading.BoundedSemaphore(2)
+        loop = asyncio.get_running_loop()
+        started = asyncio.Event()
+        unblock = threading.Event()
+        running_url = f"{SPACE_URL}?running"
+        calls = []
+
+        def extract(self, url):
+            calls.append(url)
+            if url == running_url:
+                loop.call_soon_threadsafe(started.set)
+                unblock.wait()
+                raise DownloadError("extraction failed after request cancelled")
+            return _meta()
+
+        monkeypatch.setattr(ytdlp_mod, "_EXTRACT_GATE", gate)
+        monkeypatch.setattr(YtdlpProvider, "_extract_sync", extract)
+        monkeypatch.setattr(settings, "YTDLP_EXTRACT_TIMEOUT_SECONDS", 10)
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            monkeypatch.setattr(ytdlp_mod, "_EXTRACT_EXECUTOR", executor)
+            provider = YtdlpProvider()
+            running = asyncio.create_task(_fetch(provider, original_url=running_url))
+            try:
+                await asyncio.wait_for(started.wait(), timeout=5)
+                queued_url = f"{SPACE_URL}?queued"
+                if queued_exit == "timeout":
+                    with monkeypatch.context() as patch:
+                        patch.setattr(settings, "YTDLP_EXTRACT_TIMEOUT_SECONDS", 0)
+                        with pytest.raises(ProviderError, match="timed out"):
+                            await _fetch(provider, original_url=queued_url)
+                else:
+                    queued = asyncio.create_task(
+                        _fetch(provider, original_url=queued_url)
+                    )
+                    await asyncio.sleep(0)  # 首轮提交已完成，唯一线程仍被占住。
+                    queued.cancel()
+                    with pytest.raises(asyncio.CancelledError):
+                        await queued
+
+                # 已取消的条目尚未出队，仍占用一个实际排队名额。
+                assert not gate.acquire(blocking=False)
+                running.cancel()
+                with pytest.raises(asyncio.CancelledError):
+                    await running
+                assert not gate.acquire(blocking=False)
+            finally:
+                unblock.set()
+                await asyncio.gather(running, return_exceptions=True)
+
+            # 单 worker 的队尾哨兵确认两条任务都已离开线程池。
+            await asyncio.wrap_future(executor.submit(lambda: None))
+            assert calls == [running_url]
+            # 占住一个名额再发请求，验证不是仅恢复了两个许可中的一个。
+            assert gate.acquire(blocking=False)
+            try:
+                assert (await _fetch(provider))["id"] == SPACE_ID
+            finally:
+                gate.release()
+
+    def test_rejected_submission_releases_gate(self, monkeypatch):
+        import app.services.providers.ytdlp as ytdlp_mod
+
+        gate = threading.BoundedSemaphore(1)
+        executor = ThreadPoolExecutor(max_workers=1)
+        executor.shutdown()
+        monkeypatch.setattr(ytdlp_mod, "_EXTRACT_GATE", gate)
+        monkeypatch.setattr(ytdlp_mod, "_EXTRACT_EXECUTOR", executor)
+
+        with pytest.raises(RuntimeError, match="cannot schedule new futures"):
+            asyncio.run(_fetch(YtdlpProvider()))
+        assert gate.acquire(blocking=False)
+        gate.release()
 
     async def test_extract_timeout_maps_provider_error(self, monkeypatch):
         import time
