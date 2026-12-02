@@ -1,7 +1,13 @@
 """翻译结果在解析响应和缓存中的诚实性测试。"""
 
+import json
 from datetime import datetime, timezone
+from functools import partial
+from unittest.mock import AsyncMock
 
+import httpx
+
+from app.core.config import settings
 from app.models.video_cache import VideoCache
 from app.services.platforms.base import VideoInfo
 
@@ -168,3 +174,71 @@ def test_cache_hit_with_chinese_source_does_not_expose_stale_translation(
     assert response.status_code == 200
     assert response.json()["data"]["translated_description"] is None
     assert response.json()["data"]["translation_status"] == "skipped_chinese"
+
+
+def test_truncated_translation_is_not_cached_and_can_be_retried(
+    authed_client, db, monkeypatch
+):
+    import app.api.resolve as resolve_mod
+
+    info = _video_info()
+    resolver = _Resolver()
+    resolve = AsyncMock(return_value=(info, "tikhub"))
+    monkeypatch.setattr(resolver, "resolve", resolve)
+    monkeypatch.setattr(resolve_mod, "get_video_resolver", lambda: resolver)
+    monkeypatch.setattr(settings, "CACHE_ENABLED", True)
+    monkeypatch.setattr(settings, "TRANSLATION_ENABLED", True)
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(settings, "OPENAI_API_BASE", "https://translation.example/v1")
+    monkeypatch.setattr(settings, "OPENAI_MODEL", "test-model")
+    monkeypatch.setattr(settings, "OPENAI_MODEL_FALLBACKS", "")
+
+    translated = "完整的中文译文"
+    upstream = iter(
+        [("length", "截断的译"), ("length", "仍然截断"), ("stop", translated)]
+    )
+    requests = []
+
+    def handle(request):
+        requests.append(request)
+        finish_reason, content = next(upstream)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [
+                    {"finish_reason": finish_reason, "message": {"content": content}}
+                ]
+            },
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    request_body = {"url": f"https://www.tiktok.com/@author/video/{info.video_id}"}
+    for attempt, (status, expected_text) in enumerate(
+        [("failed", None), ("failed", None), ("ok", translated)], start=1
+    ):
+        response = authed_client.post("/api/resolve", json=request_body)
+        assert response.status_code == 200
+        payload = response.json()
+        assert payload["success"] is True
+        assert payload["data"]["translation_status"] == status
+        assert payload["data"]["translated_description"] == expected_text
+
+        db.expire_all()
+        cached = (
+            db.query(VideoCache).filter_by(platform="tiktok", video_id=info.video_id).one()
+        )
+        assert cached.translated_desc == expected_text
+
+        assert len(requests) == attempt
+        sent = requests[-1]
+        assert sent.method == "POST"
+        assert sent.url == "https://translation.example/v1/chat/completions"
+        assert sent.content == requests[0].content
+        prompt = json.loads(sent.content)["messages"][1]["content"]
+        assert info.description in prompt.splitlines()
+
+    resolve.assert_awaited_once()

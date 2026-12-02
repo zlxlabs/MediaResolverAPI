@@ -42,7 +42,11 @@ def _translation_service(monkeypatch, response_mode):
             return httpx.Response(503, json={"error": "unavailable"})
         return httpx.Response(
             200,
-            json={"choices": [{"message": {"content": "新的中文译文"}}]},
+            json={
+                "choices": [
+                    {"finish_reason": "stop", "message": {"content": "新的中文译文"}}
+                ]
+            },
         )
 
     monkeypatch.setattr(service, "_request", fake_request)
