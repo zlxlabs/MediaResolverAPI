@@ -9,8 +9,8 @@ yt-dlp 提供者
 import asyncio
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict
+from concurrent.futures import Future, ThreadPoolExecutor
+from typing import Any, Callable, Dict
 
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
@@ -60,7 +60,7 @@ _EXTRACT_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ytdlp-
 # 提交门闩：同时「运行中+排队中」的提取任务总数上界（2×workers）。
 # ThreadPoolExecutor 自带队列无界——持续超时的请求会无限堆队列拖爆内存
 # （gate primary round-7 major）。门闩满时新请求立即 502 fail fast；
-# 许可在线程侧释放（wait_for 超时后线程仍在跑，许可仍应被占住）。
+# 已提交条目的许可在出队跳过或执行完毕时归还；请求超时不会直接释放许可。
 _EXTRACT_GATE = threading.Semaphore(8)
 
 
@@ -89,24 +89,41 @@ class YtdlpProvider(BaseProvider):
             raise ProviderError(f"ytdlp provider does not support platform: {platform}")
 
         timeout = settings.YTDLP_EXTRACT_TIMEOUT_SECONDS
-        if not _EXTRACT_GATE.acquire(blocking=False):
-            raise ProviderError(
-                "ytdlp extraction backlog full; retry later"
-            )
+        gate = _EXTRACT_GATE
+        result: Future[Any] = Future()
+        release_lock = threading.Lock()
+        released = False
+
+        def release_once() -> None:
+            nonlocal released
+            with release_lock:
+                if not released:
+                    gate.release()
+                    released = True
+
+        if not gate.acquire(blocking=False):
+            raise ProviderError("ytdlp extraction backlog full; retry later")
         try:
-            loop = asyncio.get_running_loop()
-            info = await asyncio.wait_for(
-                loop.run_in_executor(
-                    _EXTRACT_EXECUTOR, self._extract_with_release, original_url
-                ),
-                timeout=timeout,
+            # 只取消请求的结果，不取消线程池条目；否则无界队列会堆积已取消的条目。
+            _EXTRACT_EXECUTOR.submit(
+                self._extract_with_release, original_url, result, release_once
             )
+        except BaseException:
+            # submit 可能先入队再抛错；若线程已开始提取，仍由线程归还许可。
+            if result.cancel():
+                release_once()
+            raise
+
+        try:
+            info = await asyncio.wait_for(asyncio.wrap_future(result), timeout=timeout)
         except asyncio.TimeoutError:
             raise YtdlpExtractionError(
                 f"yt-dlp extraction timed out after {timeout}s: {original_url}"
             )
         except DownloadError as exc:
             raise self._classify_download_error(str(exc)) from exc
+        finally:
+            result.cancel()  # 尚未运行才可取消；运行中的许可仍由线程持有。
 
         if not isinstance(info, dict):
             raise YtdlpExtractionError(
@@ -123,15 +140,24 @@ class YtdlpProvider(BaseProvider):
             )
         return info
 
-    def _extract_with_release(self, url: str) -> Any:
-        """线程侧包装：提取结束（含超时后线程仍在跑的情形）释放提交门闩。"""
+    def _extract_with_release(
+        self, url: str, result: Future[Any], release_once: Callable[[], None]
+    ) -> None:
+        """始终回收出队条目的许可；若请求已退出，不再启动提取。"""
         try:
-            return self._extract_sync(url)
-        finally:
-            _EXTRACT_GATE.release()
+            try:
+                if not result.set_running_or_notify_cancel():
+                    return
+                info = self._extract_sync(url)
+            finally:
+                release_once()
+        except BaseException as exc:
+            result.set_exception(exc)
+        else:
+            result.set_result(info)
 
     def _extract_sync(self, url: str) -> Any:
-        """同步提取，经 asyncio.to_thread 跑在线程池；不落盘、不下载。"""
+        """在线程池中同步提取；不落盘、不下载。"""
         options = {
             "quiet": True,
             "no_warnings": True,
