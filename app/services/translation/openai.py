@@ -142,7 +142,7 @@ class TranslationService:
                         TranslationStatus.ok, translated_text, model
                     )
                 last_error_code = "empty_translation"
-                logger.warning("翻译结果为空: model={}", model)
+                logger.warning("翻译未返回可用译文: model={}", model)
                 continue
 
             last_error_code = self._error_code(response)
@@ -199,7 +199,13 @@ class TranslationService:
     @staticmethod
     def _translated_text(response: httpx.Response) -> Optional[str]:
         try:
-            value = response.json()["choices"][0]["message"]["content"]
+            choice = response.json()["choices"][0]
+            if not isinstance(choice, dict):
+                return None
+            if choice.get("finish_reason") != "stop":
+                logger.error("TRANSLATION-TRUNCATED: 翻译响应的 finish_reason 不是 stop")
+                return None
+            value = choice["message"]["content"]
         except (KeyError, IndexError, TypeError, ValueError):
             return None
         return value.strip() if isinstance(value, str) else None
