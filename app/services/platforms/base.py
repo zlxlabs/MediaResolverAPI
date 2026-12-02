@@ -77,23 +77,6 @@ class VideoInfo:
             'raw_data': self.raw_data
         }
 
-    def has_limited_info(self) -> bool:
-        """
-        检查是否为信息有限的视频（来自 Cobalt 等提供者）
-
-        Returns:
-            bool: 如果多个关键字段为空或默认值，则返回 True
-        """
-        limited_info_indicators = [
-            not self.author_id,
-            self.width == 0,
-            self.height == 0,
-            self.view_count is None,
-            self.like_count is None,
-        ]
-        # 如果有3个或以上指标为True，认为是信息有限
-        return sum(limited_info_indicators) >= 3
-
 
 class BasePlatformService(ABC):
     """
