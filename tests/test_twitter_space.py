@@ -11,17 +11,23 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
+from loguru import logger
 from yt_dlp.utils import DownloadError
 
 from app.api.resolve import URL_FALLBACK_PLATFORMS
 from app.core.config import settings
+from app.services import space_cache
 from app.services.platforms.twitter_space import TwitterSpaceService
 from app.services.providers.base import (
     ProviderError,
     TerminalError,
     VideoNotFoundError,
 )
-from app.services.providers.ytdlp import SpaceNotReplayError, YtdlpProvider
+from app.services.providers.ytdlp import (
+    SpaceNotReplayError,
+    YtdlpProvider,
+    _EnqueuedSubmissionError,
+)
 
 FIXTURES = Path(__file__).parent / "fixtures" / "twitter_space"
 SPACE_ID = "1AKEmvYqbrOKL"
@@ -285,6 +291,62 @@ class TestYtdlpProvider:
             assert executor._work_queue.empty()
             assert extract_calls == [SPACE_URL]
             assert gate._value == 8
+
+    @pytest.mark.parametrize("wakeup_error", [_EnqueuedSubmissionError, RuntimeError, OSError])
+    def test_stranded_queue_wakeup_failure_returns_backlog_full(
+        self, monkeypatch, client, authed_client, tmp_path, extract_calls, wakeup_error
+    ):
+        import app.services.providers.ytdlp as ytdlp_mod
+
+        monkeypatch.setattr(settings, "SPACE_CACHE_DIR", str(tmp_path))
+        monkeypatch.setattr(settings, "SPACE_CACHE_MIN_FREE_MB", 0)
+        monkeypatch.setattr(space_cache, "_started", False)
+        monkeypatch.setattr(space_cache, "_sweeper_task", None)
+        monkeypatch.setattr(space_cache, "_lock", None)
+        monkeypatch.setattr(space_cache, "_tasks", {})
+        monkeypatch.setattr(space_cache, "_failures", {})
+        gate = threading.BoundedSemaphore(1)
+        monkeypatch.setattr(ytdlp_mod, "_EXTRACT_GATE", gate)
+
+        prefix = "stranded-test"
+        start_thread = threading.Thread.start
+        errors = iter([RuntimeError("cold start failed"), wakeup_error("wakeup failed")])
+
+        def fail_extract_thread(thread):
+            if thread.name.startswith(prefix):
+                raise next(errors)
+            return start_thread(thread)
+
+        async def wait_for_materialization():
+            _, pending = await asyncio.wait({space_cache._tasks[SPACE_ID]}, timeout=5)
+            assert not pending
+
+        monkeypatch.setattr(threading.Thread, "start", fail_extract_thread)
+        with type(ytdlp_mod._EXTRACT_EXECUTOR)(
+            max_workers=1, thread_name_prefix=prefix
+        ) as executor:
+            monkeypatch.setattr(ytdlp_mod, "_EXTRACT_EXECUTOR", executor)
+            with pytest.raises(RuntimeError, match="cold start failed"):
+                asyncio.run(_fetch(YtdlpProvider()))
+            assert executor._work_queue.qsize() == 1
+            assert not gate.acquire(blocking=False)
+
+            messages = []
+            sink = logger.add(messages.append, level="WARNING", format="{message}")
+            try:
+                path = f"/api/stream/twitter_space/{SPACE_ID}"
+                assert authed_client.get(path).status_code == 202
+                client.portal.call(wait_for_materialization)
+                response = authed_client.get(path)
+            finally:
+                logger.remove(sink)
+
+            assert response.status_code == 502
+            assert "backlog full" in response.json()["detail"]
+            assert f"ytdlp stranded queue wakeup failed err={wakeup_error.__name__}\n" in messages
+            assert executor._work_queue.qsize() == 1
+            assert not executor._threads
+            assert not extract_calls
 
     async def test_extract_timeout_maps_provider_error(self, monkeypatch):
         import time

@@ -12,6 +12,7 @@ import threading
 from concurrent.futures import Future, ThreadPoolExecutor, thread as _thread_pool
 from typing import Any, Callable, Dict
 
+from loguru import logger
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
@@ -75,8 +76,11 @@ class _ExtractExecutor(ThreadPoolExecutor):
             if not self._work_queue.empty():
                 try:
                     super()._adjust_thread_count()
-                except RuntimeError:
-                    pass  # 启动仍不可用；当前请求照常报 backlog full。
+                except Exception as exc:
+                    # 启动仍不可用；只记录异常类型，当前请求照常报 backlog full。
+                    logger.warning(
+                        "ytdlp stranded queue wakeup failed err={}", type(exc).__name__
+                    )
 
 
 _EXTRACT_EXECUTOR = _ExtractExecutor(max_workers=4, thread_name_prefix="ytdlp-extract")
