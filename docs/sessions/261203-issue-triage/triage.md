@@ -47,3 +47,10 @@
 ## 四、流程摩擦记录
 
 - PR #78 与 PR #79 在 `gh pr ready` 后 CI 未立即挂起 `gate / primary`，等待/重跑后均已转为 `gate` 全绿。
+
+
+## 余项清零与最终收口（2026-12-03）
+- **#68（全量落地关闭）**：[PR #81](https://github.com/zlxlabs/MediaResolverAPI/pull/81)（`mra-k4`，head `c652113844e1080df793dc7f874aa1e0a474f24f`，`mra-r81` 终审 `PASS` `729 passed`，`gate` SUCCESS）合并，merge commit `459e63832964bb60ab3f244530ec7955e68b4d20`，`deploy.yml` run `47036364051` SUCCESS；`#68` 已关闭。
+- **#67（留待用户裁决 / 跨仓项）**：
+  - `3b/3c`（空 `API_KEY` 与 `/health` `TIKHUB_API_KEY` 生产探针语义）：涉及生产环境语义变更，留待用户决定。
+  - `2a/2b`：需跨仓协同 `video-understand-api-cloud` 处理。
