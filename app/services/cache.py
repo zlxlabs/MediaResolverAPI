@@ -67,9 +67,13 @@ class CacheService:
                 return None, None
 
             if cache_record.is_expired:
-                logger.info(f"缓存已过期，删除记录: {platform}:{video_id}")
-                self.db.delete(cache_record)
+                deleted = self.db.query(VideoCache).filter(
+                    VideoCache.id == cache_record.id,
+                    VideoCache.expires_at < datetime.now(timezone.utc),
+                ).delete(synchronize_session=False)
                 self.db.commit()
+                if deleted:
+                    logger.info(f"缓存已过期，删除记录: {platform}:{video_id}")
                 return None, None
 
             # 从缓存数据构建VideoInfo对象
@@ -181,17 +185,21 @@ class CacheService:
         translated_desc: str,
         download_mode: str = "video",
         quality: Optional[str] = None,
+        *,
+        original_description: str,
     ) -> None:
-        """Update only the translation for an existing cache entry."""
+        """仅在缓存仍保存送译原文时回填译文，不修改 TTL。"""
         quality = _normalize_quality(quality)
-        cache_record = self.db.query(VideoCache).filter(
+        updated = self.db.query(VideoCache).filter(
             VideoCache.platform == platform,
             VideoCache.video_id == video_id,
             VideoCache.download_mode == download_mode,
             VideoCache.quality == quality,
-        ).one()
-        cache_record.translated_desc = translated_desc
+            VideoCache.video_data["description"].as_string() == original_description,
+        ).update({VideoCache.translated_desc: translated_desc}, synchronize_session=False)
         self.db.commit()
+        if updated == 0:
+            logger.info(f"CACHE-TRANSLATION-STALE-SKIP {platform}:{video_id}")
 
     def clear_cache(
         self, platform: str, video_id: str, download_mode: Optional[str] = None

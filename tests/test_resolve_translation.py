@@ -1,15 +1,23 @@
 """翻译结果在解析响应和缓存中的诚实性测试。"""
 
+import asyncio
 import json
 from datetime import datetime, timezone
 from functools import partial
 from unittest.mock import AsyncMock
 
 import httpx
+from loguru import logger
+from sqlalchemy import create_engine
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.database import Base, get_db
+from app.main import app
 from app.models.video_cache import VideoCache
+from app.services.cache import CacheService
 from app.services.platforms.base import VideoInfo
+from app.services.translation.openai import TranslationResult, TranslationStatus
 
 
 def _video_info(video_id="7592102779420115355"):
@@ -242,3 +250,74 @@ def test_truncated_translation_is_not_cached_and_can_be_retried(
         assert info.description in prompt.splitlines()
 
     resolve.assert_awaited_once()
+
+
+def test_late_translation_does_not_overwrite_refreshed_source(tmp_path, monkeypatch):
+    import app.api.resolve as resolve_mod
+
+    engine = create_engine(f"sqlite:///{tmp_path / 'cache.db'}")
+    Base.metadata.create_all(engine)
+    old, fresh = _video_info(), _video_info()
+    fresh.description = "A revised description"
+    fresh_translation = "新版译文"
+    url = f"https://www.tiktok.com/@author/video/{old.video_id}"
+    with Session(engine) as db:
+        assert CacheService(db).cache_video(old.platform, old.video_id, old)
+
+    def request_db():
+        with Session(engine) as db:
+            yield db
+
+    class _FreshResolver:
+        async def resolve(self, **kwargs):
+            return fresh, "tikhub"
+
+    monkeypatch.setitem(app.dependency_overrides, get_db, request_db)
+    monkeypatch.setattr(settings, "API_KEY", "test-key")
+    monkeypatch.setattr(resolve_mod, "get_video_resolver", _FreshResolver)
+
+    async def exercise_requests():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app),
+            base_url="http://testserver",
+            headers={"X-API-Key": "test-key"},
+        ) as client:
+            class _InterleavedTranslation:
+                def is_chinese(self, text):
+                    return text in (fresh_translation, _SuccessfulTranslation.text)
+
+                async def translate_to_chinese(self, text):
+                    if text == fresh.description:
+                        return TranslationResult(TranslationStatus.ok, fresh_translation)
+                    assert text == old.description
+                    # 旧译文返回前，另一条真实请求刷新同键并提交。
+                    refreshed = await client.post(
+                        "/api/resolve", json={"url": url, "force_refresh": True}
+                    )
+                    assert refreshed.json()["data"]["description"] == fresh.description
+                    assert refreshed.json()["data"]["translated_description"] == fresh_translation
+                    return _SuccessfulTranslation()
+
+            monkeypatch.setattr(resolve_mod, "get_translation_service", _InterleavedTranslation)
+            late = (await client.post("/api/resolve", json={"url": url})).json()["data"]
+            assert late["description"] == old.description
+            assert late["translated_description"] == _SuccessfulTranslation.text
+
+            with Session(engine) as db:
+                cached = db.query(VideoCache).one()
+                assert cached.video_data["description"] == fresh.description
+                assert cached.translated_desc == fresh_translation
+
+            subsequent = (await client.post("/api/resolve", json={"url": url})).json()["data"]
+            assert subsequent["description"] == fresh.description
+            assert subsequent["translated_description"] == fresh_translation
+
+    messages = []
+    sink = logger.add(messages.append, format="{message}")
+    try:
+        asyncio.run(exercise_requests())
+    finally:
+        logger.remove(sink)
+        engine.dispose()
+
+    assert sum("CACHE-TRANSLATION-STALE-SKIP" in message for message in messages) == 1
