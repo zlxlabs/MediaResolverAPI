@@ -369,7 +369,9 @@ class TikHubProvider(BaseProvider):
 
         # YouTube 走多级端点降级链（web → web_v2）
         if platform == "youtube":
-            return await self._fetch_youtube(video_id, original_url)
+            return await self._fetch_youtube(
+                video_id, original_url, download_mode=kwargs.get("download_mode", "video")
+            )
 
         # 微信视频号走单端点链（POST fetch_video_detail）
         if platform == "wechat_channels":
@@ -767,36 +769,32 @@ class TikHubProvider(BaseProvider):
         info = InstagramService(self.api_key, self.api_base)._parse_response(data)
         return bool(info and info.video_url)
 
-    async def _fetch_youtube(self, video_id: str, original_url: str) -> Dict:
-        """
-        YouTube 多级降级（薄封装，骨架见 _run_chain）。
-
-        链：web/get_video_info(data.videos.items) → web/get_video_info_v2(streamingData)。
-        两端 video_id 入参，YouTubeService 自适应两套 schema。
-        YouTube 有 cobalt 兜底 → 不出终态（区域限制/无流 → has_playable False → retryable → cobalt）。
-        """
-        chain = list(self.YOUTUBE_CHAIN)
+    async def _fetch_youtube(
+        self, video_id: str, original_url: str, *, download_mode: str
+    ) -> Dict:
+        """按请求的交付模式验证每个端点；无可用直链时继续后续端点或 Cobalt。"""
 
         def build_params(endpoint: Tuple) -> Dict:
             _name, _path, param = endpoint
             return {param: video_id}
 
+        def has_playable(data: Dict) -> bool:
+            info = YouTubeService(self.api_key, self.api_base)._parse_response(
+                data, download_mode=download_mode
+            )
+            return bool(info and info.video_url)
+
         return await self._run_chain(
-            chain=chain,
+            chain=list(self.YOUTUBE_CHAIN),
             build_params=build_params,
             classify=self._classify_youtube,
-            has_playable=self._youtube_has_playable,
+            has_playable=has_playable,
             terminal_exc=TerminalError,  # 占位：cobalt 兜底平台不出终态，不会被 raise
             total_budget=self.YOUTUBE_TOTAL_BUDGET,
             per_timeout=self.YOUTUBE_PER_ENDPOINT_TIMEOUT,
             target=video_id or original_url,
             label="YouTube",
         )
-
-    def _youtube_has_playable(self, data: Dict) -> bool:
-        """用 YouTubeService（自适应 videos.items / streamingData）校验是否能解析出视频流。"""
-        info = YouTubeService(self.api_key, self.api_base)._parse_response(data)
-        return bool(info and info.video_url)
 
     @staticmethod
     def _classify_wechat_channels(response: Dict) -> Tuple[str, Dict]:
