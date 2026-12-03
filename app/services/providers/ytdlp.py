@@ -9,9 +9,10 @@ yt-dlp 提供者
 import asyncio
 import re
 import threading
-from concurrent.futures import ThreadPoolExecutor
-from typing import Any, Dict
+from concurrent.futures import Future, ThreadPoolExecutor, thread as _thread_pool
+from typing import Any, Callable, Dict
 
+from loguru import logger
 from yt_dlp import YoutubeDL
 from yt_dlp.utils import DownloadError
 
@@ -55,12 +56,39 @@ _PLAYLIST_URL_RE = re.compile(r"https?://\S*pscp\.tv\S*")
 # 内，避免拖死 loop 默认 executor（asyncio.getaddrinfo 同池，拖死即全服务不可用）。
 # 单消费者、无新配置项：有界性本身就是要买的性质（gate primary
 # reliability-ytdlp-timeout-thread-exhaustion）。
-_EXTRACT_EXECUTOR = ThreadPoolExecutor(max_workers=4, thread_name_prefix="ytdlp-extract")
+class _EnqueuedSubmissionError(Exception):
+    """submit 已入队，许可归消费者所有。"""
+
+
+class _ExtractExecutor(ThreadPoolExecutor):
+    def _adjust_thread_count(self) -> None:
+        # CPython submit 先 put，再调用此方法；用实际交接点区分入队前拒绝。
+        try:
+            super()._adjust_thread_count()
+        except BaseException as exc:
+            raise _EnqueuedSubmissionError() from exc
+
+    def wake_stranded_queue(self) -> None:
+        # 冷启动失败可吃满许可且没有 worker。满载请求只唤醒，不入队。
+        with self._shutdown_lock, _thread_pool._global_shutdown_lock:
+            if self._threads or self._shutdown or _thread_pool._shutdown:
+                return
+            if not self._work_queue.empty():
+                try:
+                    super()._adjust_thread_count()
+                except Exception as exc:
+                    # 启动仍不可用；只记录异常类型，当前请求照常报 backlog full。
+                    logger.warning(
+                        "ytdlp stranded queue wakeup failed err={}", type(exc).__name__
+                    )
+
+
+_EXTRACT_EXECUTOR = _ExtractExecutor(max_workers=4, thread_name_prefix="ytdlp-extract")
 
 # 提交门闩：同时「运行中+排队中」的提取任务总数上界（2×workers）。
 # ThreadPoolExecutor 自带队列无界——持续超时的请求会无限堆队列拖爆内存
 # （gate primary round-7 major）。门闩满时新请求立即 502 fail fast；
-# 许可在线程侧释放（wait_for 超时后线程仍在跑，许可仍应被占住）。
+# 已提交条目的许可在出队跳过或执行完毕时归还；请求超时不会直接释放许可。
 _EXTRACT_GATE = threading.Semaphore(8)
 
 
@@ -89,24 +117,32 @@ class YtdlpProvider(BaseProvider):
             raise ProviderError(f"ytdlp provider does not support platform: {platform}")
 
         timeout = settings.YTDLP_EXTRACT_TIMEOUT_SECONDS
-        if not _EXTRACT_GATE.acquire(blocking=False):
-            raise ProviderError(
-                "ytdlp extraction backlog full; retry later"
-            )
+        executor = _EXTRACT_EXECUTOR
+        gate = _EXTRACT_GATE
+        if not gate.acquire(blocking=False):
+            executor.wake_stranded_queue()
+            raise ProviderError("ytdlp extraction backlog full; retry later")
         try:
-            loop = asyncio.get_running_loop()
-            info = await asyncio.wait_for(
-                loop.run_in_executor(
-                    _EXTRACT_EXECUTOR, self._extract_with_release, original_url
-                ),
-                timeout=timeout,
-            )
+            # 只取消请求的结果，不取消线程池条目；否则无界队列会堆积已取消的条目。
+            result: Future[Any] = Future()
+            executor.submit(self._extract_with_release, original_url, result, gate.release)
+        except _EnqueuedSubmissionError as exc:
+            result.cancel()
+            raise exc.__cause__ from None
+        except BaseException:
+            gate.release()
+            raise
+
+        try:
+            info = await asyncio.wait_for(asyncio.wrap_future(result), timeout=timeout)
         except asyncio.TimeoutError:
             raise YtdlpExtractionError(
                 f"yt-dlp extraction timed out after {timeout}s: {original_url}"
             )
         except DownloadError as exc:
             raise self._classify_download_error(str(exc)) from exc
+        finally:
+            result.cancel()  # 尚未运行才可取消；运行中的许可仍由线程持有。
 
         if not isinstance(info, dict):
             raise YtdlpExtractionError(
@@ -123,15 +159,24 @@ class YtdlpProvider(BaseProvider):
             )
         return info
 
-    def _extract_with_release(self, url: str) -> Any:
-        """线程侧包装：提取结束（含超时后线程仍在跑的情形）释放提交门闩。"""
+    def _extract_with_release(
+        self, url: str, result: Future[Any], release_once: Callable[[], None]
+    ) -> None:
+        """始终回收出队条目的许可；若请求已退出，不再启动提取。"""
         try:
-            return self._extract_sync(url)
-        finally:
-            _EXTRACT_GATE.release()
+            try:
+                if not result.set_running_or_notify_cancel():
+                    return
+                info = self._extract_sync(url)
+            finally:
+                release_once()
+        except BaseException as exc:
+            result.set_exception(exc)
+        else:
+            result.set_result(info)
 
     def _extract_sync(self, url: str) -> Any:
-        """同步提取，经 asyncio.to_thread 跑在线程池；不落盘、不下载。"""
+        """在线程池中同步提取；不落盘、不下载。"""
         options = {
             "quiet": True,
             "no_warnings": True,
