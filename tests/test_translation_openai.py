@@ -1,6 +1,9 @@
 """翻译上游失败时的领域结果契约。"""
 
+import asyncio
+
 import httpx
+import pytest
 
 from app.core.config import settings
 from app.services.translation.openai import TranslationService
@@ -68,6 +71,52 @@ async def test_translation_failure_is_structured_and_has_no_text(monkeypatch):
     assert getattr(result, "text", "sentinel") is None
 
 
+@pytest.mark.parametrize(
+    "rejected_fields",
+    [
+        {"finish_reason": "length"},
+        {"finish_reason": "content_filter"},
+        {"finish_reason": None},
+        {},
+    ],
+    ids=["length", "content-filter", "null", "missing"],
+)
+def test_translation_requires_stop_finish_reason(monkeypatch, rejected_fields):
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(settings, "TRANSLATION_ENABLED", True)
+    monkeypatch.setattr(settings, "OPENAI_MODEL", "model-a")
+    monkeypatch.setitem(settings.__dict__, "OPENAI_MODEL_FALLBACKS", "")
+    content = "中文译文"
+    choice = {"message": {"content": content}}
+    client = _ModelClient(
+        {
+            "model-a": httpx.Response(
+                200, json={"choices": [{**choice, "finish_reason": "stop"}]}
+            )
+        }
+    )
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+    service = TranslationService()
+
+    complete = asyncio.run(service.translate_to_chinese("An English description"))
+    assert complete.status == "ok"
+    assert complete.text == content
+
+    client.responses["model-a"] = httpx.Response(
+        200, json={"choices": [{**choice, **rejected_fields}]}
+    )
+    errors = []
+    sink = translation_module.logger.add(errors.append, level="ERROR")
+    try:
+        incomplete = asyncio.run(service.translate_to_chinese("An English description"))
+    finally:
+        translation_module.logger.remove(sink)
+
+    assert incomplete.status == "failed"
+    assert incomplete.text is None
+    assert any("TRANSLATION-TRUNCATED" in error for error in errors)
+
+
 async def test_dead_primary_model_is_skipped_on_next_request(monkeypatch):
     """model_not_found 只冷却死模型，备用模型成功后复用名单结果。"""
     monkeypatch.setattr(settings, "OPENAI_API_KEY", "test-key")
@@ -81,7 +130,11 @@ async def test_dead_primary_model_is_skipped_on_next_request(monkeypatch):
             ),
             "model-b": _ModelResponse(
                 200,
-                {"choices": [{"message": {"content": "中文译文"}}]},
+                {
+                    "choices": [
+                        {"finish_reason": "stop", "message": {"content": "中文译文"}}
+                    ]
+                },
             ),
         }
     )
