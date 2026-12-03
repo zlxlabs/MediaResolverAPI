@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from contextlib import asynccontextmanager
+from contextlib import aclosing, asynccontextmanager
 from pathlib import Path
 import os
 import re
@@ -738,11 +738,7 @@ async def _pump_segments(
     process: asyncio.subprocess.Process,
     progress: Optional[dict] = None,
 ) -> None:
-    """逐段抓取写入 ffmpeg stdin；任何段失败：杀 ffmpeg 并上抛（无假成功）。
-
-    stdin 背压天然限流：ffmpeg 停止消费时 write 阻塞，上游抓取随之暂停。
-    progress 传入时逐段回写 ``segments_done``（段数对账用，锁定决策 5）。
-    """
+    """逐段写入 ffmpeg；stdin 背压使上游读取暂停，段失败时杀 ffmpeg 并抛错。"""
     stdin = process.stdin
     try:
         async with httpx.AsyncClient(
@@ -751,11 +747,13 @@ async def _pump_segments(
             **_proxy_client_kwargs(),
         ) as client:
             for index, url in enumerate(segment_urls):
-                async for chunk in _stream_url_chunks(
-                    url, headers, settings.STREAM_CHUNK_SIZE, client
-                ):
-                    stdin.write(chunk)      # 同步缓冲写（StreamWriter.write 非协程）
-                    await stdin.drain()     # 背压：缓冲满时阻塞，上游抓取随之暂停
+                # 消费方失败或取消时，先关挂起的响应，再退出共享客户端。
+                async with aclosing(
+                    _stream_url_chunks(url, headers, settings.STREAM_CHUNK_SIZE, client)
+                ) as chunks:
+                    async for chunk in chunks:
+                        stdin.write(chunk)
+                        await stdin.drain()
                 if progress is not None:
                     progress["segments_done"] = index + 1
         stdin.close()

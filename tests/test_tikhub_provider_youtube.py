@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 
+from app.services.adapters.tikhub_adapter import TikHubAdapter
 from app.services.providers.base import ProviderError, VideoNotFoundError, TerminalError
 from app.services.providers.tikhub import TikHubProvider
 from app.services.platforms.youtube import YouTubeService
@@ -110,6 +111,34 @@ async def test_chain_http_error_continues(monkeypatch):
     data = await provider.fetch_video_info("youtube", VID, URL)
     assert data == load("web_v2_video")
     assert calls == ["web", "web_v2"]
+
+
+@pytest.mark.parametrize("audio_endpoint", ["web", "web_v2", None])
+async def test_chain_requires_deliverable_audio(monkeypatch, audio_endpoint):
+    # 纯音轨响应：不能靠默认的视频选择器通过门禁。
+    audio = load("../audio/youtube_v2_audio")
+    del audio["data"]["streamingData"]["formats"]
+    video = load("web_video")
+    tikhub, calls = _provider_with(monkeypatch, {
+        endpoint: audio if endpoint == audio_endpoint else video
+        for endpoint in ("web", "web_v2")
+    })
+
+    if audio_endpoint is None:
+        with pytest.raises(VideoNotFoundError):
+            await tikhub.fetch_video_info("youtube", VID, URL, download_mode="audio")
+        assert calls == ["web", "web_v2"]
+        return
+
+    data = await tikhub.fetch_video_info("youtube", VID, URL, download_mode="audio")
+    assert calls == (["web"] if audio_endpoint == "web" else ["web", "web_v2"])
+    assert data == audio
+    info = TikHubAdapter(tikhub.api_key, tikhub.api_base).adapt(
+        data, "youtube", VID, download_mode="audio"
+    )
+    assert info is not None
+    assert info.media_type == "audio"
+    assert info.video_url.endswith("yt_audio_high.webm")
 
 
 # ----------------- 逐端点 param 构造（硬要求 T11） -----------------
