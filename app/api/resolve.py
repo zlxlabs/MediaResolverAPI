@@ -226,8 +226,9 @@ async def resolve_url(
                             TranslationStatus.ok, cached_translation
                         )
                     else:
+                        original_description = cached_info.description
                         translation_result = await translation.translate_to_chinese(
-                            cached_info.description
+                            original_description
                         )
                         translated_desc = _translation_text(translation_result)
                         if translated_desc:
@@ -237,6 +238,7 @@ async def resolve_url(
                                 translated_desc,
                                 request.download_mode,
                                 cache_quality,
+                                original_description=original_description,
                             )
                 else:
                     translation_result = TranslationResult(
