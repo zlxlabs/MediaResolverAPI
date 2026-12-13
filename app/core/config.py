@@ -5,6 +5,7 @@ Loads settings from environment variables using Pydantic.
 """
 
 import importlib.metadata
+import ipaddress
 import os
 from pathlib import Path
 from typing import ClassVar, List, Optional
@@ -66,11 +67,13 @@ class Settings(BaseSettings):
             raise ValueError("PUBLIC_BASE_URL scheme must be http or https")
         if u.path not in (None, "", "/"):
             raise ValueError("PUBLIC_BASE_URL must not contain a path")
+        parsed = urlparse(text)
+        if parsed.path not in ("", "/"):
+            raise ValueError("PUBLIC_BASE_URL must not contain a path")
         if u.query is not None:
             raise ValueError("PUBLIC_BASE_URL must not contain a query")
         if u.fragment is not None:
             raise ValueError("PUBLIC_BASE_URL must not contain a fragment")
-        parsed = urlparse(text)
         netloc = parsed.netloc
         if netloc.startswith("["):
             idx = netloc.find("]")
@@ -80,7 +83,12 @@ class Settings(BaseSettings):
         elif ":" in netloc and netloc.rsplit(":", 1)[1] == "":
             raise ValueError("PUBLIC_BASE_URL must not contain an empty port")
         hostname = parsed.hostname or ""
-        if ":" not in hostname and hostname.lower() != (u.host or "").lower():
+        try:
+            ipaddress.IPv4Address(u.host or "")
+            is_ipv4_host = True
+        except ValueError:
+            is_ipv4_host = False
+        if is_ipv4_host and hostname.lower() != (u.host or "").lower():
             raise ValueError("PUBLIC_BASE_URL host must not be a non-canonical numeric IPv4 alias")
         return str(u).rstrip("/")
 

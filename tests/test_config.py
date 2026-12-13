@@ -63,6 +63,8 @@ def test_positive_int_settings_reject_non_positive_values(field_name, bad_value)
         "ftp://example.com",
         "http://example.com?x=1",
         "http://example.com#frag",
+        "http://example.com/a/..",
+        "http://example.com/./",
     ],
 )
 def test_public_base_url_rejects_invalid(bad_value):
@@ -78,6 +80,7 @@ def test_public_base_url_rejects_invalid(bad_value):
         ("http://1-2:8000", "http://1-2:8000"),
         ("http://example.com:08080", "http://example.com:8080"),
         ("https://[::1]:8443/", "https://[::1]:8443"),
+        ("https://例子.测试/", "https://xn--fsqu00a.xn--0zwm56d"),
         ("AUTO", "auto"),
         ("auto", "auto"),
         ("", ""),
