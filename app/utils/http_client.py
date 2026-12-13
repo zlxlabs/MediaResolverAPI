@@ -8,9 +8,6 @@ import ipaddress
 import socket
 from typing import Optional, Dict, Any
 import httpx
-from loguru import logger
-
-from ..core.config import settings
 
 
 class OutboundTargetError(httpx.RequestError):
@@ -61,16 +58,16 @@ async def send_outbound(
 class HTTPClient:
     """
     异步HTTP客户端封装类
-    提供重试机制和统一的错误处理
+    提供单次HTTP请求发送与出站地址校验
     """
 
-    def __init__(self, timeout: int = 30, max_retries: int = 3):
+    def __init__(self, timeout: int = 30, max_retries: int = 0):
         """
         初始化HTTP客户端
 
         Args:
             timeout: 请求超时时间（秒）
-            max_retries: 最大重试次数
+            max_retries: 兼容保留参数（固定单次发送，不重试）
         """
         self.timeout = timeout
         self.max_retries = max_retries
@@ -139,7 +136,7 @@ class HTTPClient:
 
     async def _request(self, method: str, url: str, **kwargs) -> httpx.Response:
         """
-        发送HTTP请求的内部方法，包含重试逻辑
+        发送单次HTTP请求的内部方法
 
         Args:
             method: HTTP方法
@@ -152,48 +149,7 @@ class HTTPClient:
         Raises:
             httpx.HTTPError: HTTP请求错误
         """
-        last_exception = None
-
-        for attempt in range(self.max_retries + 1):
-            try:
-                if attempt > 0:  # 只在重试时记录日志
-                    logger.debug(f"重试{method}请求到 {url} (尝试 {attempt + 1}/{self.max_retries + 1})")
-                request = self.client.build_request(method, url, **kwargs)
-                response, _ = await send_outbound(self.client, request)
-                response.raise_for_status()
-                return response
-
-            except (OutboundTargetError, httpx.TooManyRedirects):
-                raise
-            except httpx.HTTPError as e:
-                last_exception = e
-
-                # 检查是否为不应该重试的错误类型
-                if hasattr(e, 'response') and e.response is not None:
-                    status_code = e.response.status_code
-                    # 4xx 客户端错误通常不应该重试（除了429和某些特殊情况）
-                    if 400 <= status_code < 500 and status_code not in [408, 429]:
-                        if status_code == 401:
-                            logger.error(f"认证失败(401)，请检查API Token: {e}")
-                        elif status_code == 403:
-                            logger.error(f"权限不足(403)，请检查访问权限: {e}")
-                        else:
-                            logger.error(f"客户端错误({status_code})，不进行重试: {e}")
-                        break  # 立即停止重试
-
-                if attempt < self.max_retries:
-                    wait_time = 2 ** attempt  # 指数退避
-                    logger.warning(f"请求失败，{wait_time}秒后重试: {e}")
-                    await asyncio.sleep(wait_time)
-                else:
-                    logger.error(f"请求最终失败: {e}")
-
-        # 如果所有重试都失败了，抛出最后一个异常
-        raise last_exception
-
-
-# Global HTTP client instance
-http_client = HTTPClient(
-    timeout=settings.HTTP_TIMEOUT_SECONDS,
-    max_retries=3,
-)
+        request = self.client.build_request(method, url, **kwargs)
+        response, _ = await send_outbound(self.client, request)
+        response.raise_for_status()
+        return response

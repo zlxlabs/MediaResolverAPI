@@ -6,120 +6,12 @@ from typing import Optional, Dict, Any
 from loguru import logger
 
 from .base import BasePlatformService, VideoInfo
-from ...utils.http_client import HTTPClient
 
 
 class InstagramService(BasePlatformService):
     """
     Instagram平台服务类
     """
-
-    def __init__(self, api_key: str, api_base: str):
-        super().__init__(api_key, api_base)
-        # v1 API 端点（优先使用）
-        self.v1_endpoint = f"{api_base}/api/v1/instagram/v1/fetch_post_by_url"
-        # v2 API 端点（降级使用）
-        self.v2_endpoint = f"{api_base}/api/v1/instagram/v2/fetch_post_info"
-
-    async def get_video_info(self, post_shortcode: str) -> Optional[VideoInfo]:
-        """
-        获取Instagram视频信息（优先使用v1 API，失败则降级到v2 API）
-
-        Args:
-            post_shortcode: Instagram帖子短代码
-
-        Returns:
-            Optional[VideoInfo]: 视频信息对象
-        """
-        try:
-            # 构建完整的Instagram URL (使用reel格式，也兼容p格式)
-            post_url = f"https://www.instagram.com/reel/{post_shortcode}/"
-
-            # 1. 优先尝试 v1 API
-            video_info = await self._try_v1_api(post_url)
-            if video_info:
-                logger.info("Successfully fetched Instagram video info using v1 API")
-                return video_info
-
-            # 2. 降级到 v2 API
-            logger.warning("v1 API failed, falling back to v2 API")
-            video_info = await self._try_v2_api(post_url)
-            if video_info:
-                logger.info("Successfully fetched Instagram video info using v2 API")
-                return video_info
-
-            logger.error("Both v1 and v2 APIs failed to fetch Instagram video info")
-            return None
-
-        except Exception as e:
-            logger.error(f"Failed to get Instagram video info: {e}")
-            return None
-
-    async def _try_v1_api(self, post_url: str) -> Optional[VideoInfo]:
-        """
-        尝试使用 v1 API 端点获取视频信息
-
-        API: /api/v1/instagram/v1/fetch_post_by_url
-        参数: post_url
-
-        Args:
-            post_url: Instagram帖子完整URL
-
-        Returns:
-            Optional[VideoInfo]: 视频信息对象，失败则返回None
-        """
-        try:
-            async with HTTPClient() as client:
-                response = await client.get(
-                    self.v1_endpoint,
-                    params={"post_url": post_url},
-                    headers={"Authorization": f"Bearer {self.api_key}"},
-                    timeout=60  # 60秒超时
-                )
-
-                if response.status_code == 200:
-                    data = response.json()
-                    return self._parse_v1_response(data)
-                else:
-                    logger.warning(f"v1 API request failed: {response.status_code}")
-                    return None
-
-        except Exception as e:
-            logger.warning(f"v1 API request exception: {e}")
-            return None
-
-    async def _try_v2_api(self, post_url: str) -> Optional[VideoInfo]:
-        """
-        尝试使用 v2 API 端点获取视频信息
-
-        API: /api/v1/instagram/v2/fetch_post_info
-        参数: code_or_url
-
-        Args:
-            post_url: Instagram帖子完整URL
-
-        Returns:
-            Optional[VideoInfo]: 视频信息对象，失败则返回None
-        """
-        try:
-            async with HTTPClient() as client:
-                response = await client.get(
-                    self.v2_endpoint,
-                    params={"code_or_url": post_url},
-                    headers={"Authorization": f"Bearer {self.api_key}"},
-                    timeout=60  # 60秒超时
-                )
-
-                if response.status_code == 200:
-                    data = response.json()
-                    return self._parse_v2_response(data)
-                else:
-                    logger.error(f"v2 API request failed: {response.status_code} - {response.text}")
-                    return None
-
-        except Exception as e:
-            logger.error(f"v2 API request exception: {e}")
-            return None
 
     def _parse_v1_response(self, response_data: Dict[str, Any]) -> Optional[VideoInfo]:
         """

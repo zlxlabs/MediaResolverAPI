@@ -23,16 +23,6 @@ from .base import BasePlatformService, VideoInfo
 class XiaohongshuService(BasePlatformService):
     """小红书平台服务类（仅解析；取数见 TikHubProvider._fetch_xiaohongshu）。"""
 
-    async def get_video_info(self, video_id: str) -> Optional[VideoInfo]:
-        """
-        已废弃：小红书取数由 TikHubProvider 多级降级链负责，不再由本服务直接请求。
-
-        保留以满足 BasePlatformService 抽象接口；调用方应走 provider 链。
-        """
-        raise NotImplementedError(
-            "小红书取数已迁移到 TikHubProvider._fetch_xiaohongshu（多级降级链）"
-        )
-
     # ------------------------------------------------------------------
     # schema 自适应：定位 note 节点 + 取字段
     # ------------------------------------------------------------------

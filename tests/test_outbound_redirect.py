@@ -168,3 +168,14 @@ async def test_generic_client_stops_at_redirect_limit_without_retry(outbound):
         with pytest.raises(httpx.TooManyRedirects):
             await client.get(start)
     assert sent == [start, second]
+
+
+async def test_generic_client_default_single_shot_without_retry(outbound):
+    serve, sent = outbound
+    start = "https://start.example/upstream-error"
+    serve(start, 502)
+    async with HTTPClient() as client:
+        assert client.max_retries == 0
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.get(start)
+    assert sent == [start]

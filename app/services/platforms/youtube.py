@@ -7,7 +7,6 @@ from typing import Optional, Dict, Any, List
 from loguru import logger
 
 from .base import BasePlatformService, VideoInfo
-from ...utils.http_client import HTTPClient
 
 
 class YouTubeService(BasePlatformService):
@@ -18,37 +17,6 @@ class YouTubeService(BasePlatformService):
     def __init__(self, api_key: str, api_base: str):
         super().__init__(api_key, api_base)
         self.endpoint = f"{api_base}/api/v1/youtube/web/get_video_info"
-
-    async def get_video_info(
-        self, video_id: str, download_mode: str = "video"
-    ) -> Optional[VideoInfo]:
-        """
-        获取YouTube视频信息
-
-        Args:
-            video_id: YouTube视频ID
-
-        Returns:
-            Optional[VideoInfo]: 视频信息对象
-        """
-        try:
-            async with HTTPClient() as client:
-                response = await client.get(
-                    self.endpoint,
-                    params={"video_id": video_id},
-                    headers={"Authorization": f"Bearer {self.api_key}"}
-                )
-
-                if response.status_code == 200:
-                    data = response.json()
-                    return self._parse_response(data, download_mode=download_mode)
-                else:
-                    logger.error(f"YouTube API请求失败: {response.status_code} - {response.text}")
-                    return None
-
-        except Exception as e:
-            logger.error(f"获取YouTube视频信息失败: {e}")
-            return None
 
     def _parse_response(
         self,

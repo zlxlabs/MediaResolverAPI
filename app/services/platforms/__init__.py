@@ -9,8 +9,6 @@ from .youtube import YouTubeService
 from .xiaohongshu import XiaohongshuService
 from .kuaishou import KuaishouService
 from .instagram import InstagramService
-from .pinterest import PinterestService
-from .facebook import FacebookService
 from .wechat_channels import WechatChannelsService
 from .twitter import TwitterService
 from .twitter_space import TwitterSpaceService
@@ -24,8 +22,6 @@ __all__ = [
     "XiaohongshuService",
     "KuaishouService",
     "InstagramService",
-    "PinterestService",
-    "FacebookService",
     "WechatChannelsService",
     "TwitterService",
     "TwitterSpaceService",
