@@ -120,7 +120,13 @@ class TestProviderHealth:
         resp = authed_client.get("/api/dashboard/stats/provider-health")
         assert resp.status_code == 200
         data = resp.json()
-        assert len(data) == 2  # tikhub + cobalt
+        # #100：名单动态覆盖全部已注册源（tikhub/cobalt/justoneapi/ytdlp）
+        assert {p["provider"] for p in data} == {
+            "tikhub",
+            "cobalt",
+            "justoneapi",
+            "ytdlp",
+        }
         tikhub = next(p for p in data if p["provider"] == "tikhub")
         assert tikhub["status"] in ("healthy", "degraded", "down", "unknown")
 

@@ -83,10 +83,9 @@ class InstagramService(BasePlatformService):
                 if not create_time:
                     logger.warning(f"Failed to parse timestamp: {taken_at_timestamp}")
 
-            # 生成标题
-            title = description[:50] + "..." if len(description) > 50 else description
-            if not title:
-                title = f"Instagram Video - {shortcode}"
+            # IG 无原生短标题：title 交完整文案，单行短标题派生归 resolve 边界
+            # （#104 统一纯函数）；仅文案为空时留兜底标题。
+            title = description or f"Instagram Video - {shortcode}"
 
             return VideoInfo(
                 video_id=post_id,
@@ -176,10 +175,9 @@ class InstagramService(BasePlatformService):
                 if not create_time:
                     logger.warning(f"Failed to parse timestamp: {taken_at_timestamp}")
 
-            # 生成标题
-            title = description[:50] + "..." if len(description) > 50 else description
-            if not title:
-                title = f"Instagram Video - {shortcode}"
+            # IG 无原生短标题：title 交完整文案，单行短标题派生归 resolve 边界
+            # （#104 统一纯函数）；仅文案为空时留兜底标题。
+            title = description or f"Instagram Video - {shortcode}"
 
             return VideoInfo(
                 video_id=post_id,

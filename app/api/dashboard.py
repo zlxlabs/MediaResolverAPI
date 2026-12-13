@@ -20,6 +20,11 @@ from ..core.database import get_db
 from ..models.usage_log import UsageLog
 from ..models.video_cache import VideoCache
 from ..services.cache import CacheService
+from ..services.video_resolver import get_provider_attempt_stats
+
+# 全部已注册/活跃源（#100）：不再写死 ["tikhub", "cobalt"]，窗口与历史
+# UsageLog 中出现过的 provider 一并并入名单。
+_KNOWN_PROVIDERS = ("tikhub", "cobalt", "justoneapi", "ytdlp")
 
 router = APIRouter(
     prefix="/dashboard",
@@ -182,22 +187,34 @@ def stats_recent(
 
 @router.get("/stats/provider-health", response_model=list[ProviderHealth])
 def provider_health(db: Session = Depends(get_db)):
-    """Get provider health status based on recent usage data."""
-    try:
-        # Look at last 1 hour of non-cache-hit requests
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+    """最近 1 小时 provider 健康度（#100）。
 
-        providers = ["tikhub", "cobalt"]
+    优先进程内真实 attempt 窗口（每次 provider 尝试一条，含兜底前失败）；
+    窗口无该 provider 记录时回退历史 UsageLog（重启后窗口清空仍可展示
+    近 1 小时落库口径）。名单动态覆盖全部已注册/活跃源。
+    """
+    try:
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+        attempt_stats = get_provider_attempt_stats(window_seconds=3600)
+
+        historic_providers = {
+            row[0]
+            for row in db.query(UsageLog.provider)
+            .filter(
+                UsageLog.created_at >= cutoff,
+                UsageLog.provider.isnot(None),
+                UsageLog.provider != "",
+            )
+            .distinct()
+            .all()
+        }
+        providers = list(
+            dict.fromkeys([*_KNOWN_PROVIDERS, *sorted(attempt_stats), *sorted(historic_providers)])
+        )
         results = []
 
         for provider_name in providers:
-            base = db.query(UsageLog).filter(
-                UsageLog.created_at >= cutoff,
-                UsageLog.provider == provider_name,
-                UsageLog.cache_hit == False,
-            )
-            total = base.count()
-            success = base.filter(UsageLog.success == True).count()
+            window = attempt_stats.get(provider_name)
             avg_dur = (
                 db.query(sa_func.avg(UsageLog.duration_ms))
                 .filter(
@@ -208,6 +225,17 @@ def provider_health(db: Session = Depends(get_db)):
                 )
                 .scalar()
             )
+            if window is not None:
+                total = window["total"]
+                success = window["successful"]
+            else:
+                base = db.query(UsageLog).filter(
+                    UsageLog.created_at >= cutoff,
+                    UsageLog.provider == provider_name,
+                    UsageLog.cache_hit == False,
+                )
+                total = base.count()
+                success = base.filter(UsageLog.success == True).count()
 
             if total == 0:
                 status = "unknown"

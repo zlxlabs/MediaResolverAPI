@@ -4,7 +4,11 @@
 管理多个数据源提供者的降级策略，实现责任链模式
 """
 
+import threading
+import time
+from collections import deque
 from typing import List, Dict, Optional, Tuple
+
 from loguru import logger
 
 from .providers import (
@@ -26,8 +30,69 @@ from ..core.config import settings
 
 
 class VideoResolverError(Exception):
-    """视频解析错误"""
-    pass
+    """视频解析错误。
+
+    attempts：本次解析的 provider 尝试清单（{provider, success, error}），
+    供 resolve 全失败分支兜底记录最后一次尝试（#100）。
+    """
+
+    def __init__(self, message: str = "", attempts=None, attempts_recorded: bool = False):
+        super().__init__(message)
+        self.attempts = list(attempts or [])
+        # True 表示 resolver 链已逐次写入窗口，resolve 兜底不得再记（防双计）。
+        self.attempts_recorded = attempts_recorded
+
+
+# ---------------------------------------------------------------------------
+# Provider attempt 进程内 1 小时滑动窗口（#100）
+# 不写 UsageLog（避免污染 stats/overview 的 total/failed 口径），仅内存统计，
+# 重启即清空，与 provider-health 的“最近 1 小时”窗口语义一致。
+# ---------------------------------------------------------------------------
+
+_ATTEMPT_WINDOW_SECONDS = 3600
+_ATTEMPT_MAX_ENTRIES = 10000  # 有界：异常洪峰下旧条目先行淘汰
+_provider_attempts: deque = deque(maxlen=_ATTEMPT_MAX_ENTRIES)
+_provider_attempts_lock = threading.Lock()
+
+
+def record_provider_attempt(provider: str, success: bool, *, now: Optional[float] = None) -> None:
+    """记录一次 provider 尝试（timestamp, provider, success）。"""
+    if not provider:
+        return
+    ts = time.monotonic() if now is None else now
+    with _provider_attempts_lock:
+        _provider_attempts.append((ts, provider, bool(success)))
+        _prune_attempts_locked(ts)
+
+
+def _prune_attempts_locked(now: float) -> None:
+    cutoff = now - _ATTEMPT_WINDOW_SECONDS
+    while _provider_attempts and _provider_attempts[0][0] < cutoff:
+        _provider_attempts.popleft()
+
+
+def get_provider_attempt_stats(window_seconds: int = 3600) -> Dict[str, Dict[str, int]]:
+    """汇总窗口内各 provider 的 {total, successful, failed}（真实尝试口径）。"""
+    now = time.monotonic()
+    cutoff = now - window_seconds
+    stats: Dict[str, Dict[str, int]] = {}
+    with _provider_attempts_lock:
+        _prune_attempts_locked(now)
+        for ts, provider, success in _provider_attempts:
+            if ts < cutoff:
+                continue
+            entry = stats.setdefault(provider, {"total": 0, "successful": 0, "failed": 0})
+            entry["total"] += 1
+            entry["successful" if success else "failed"] += 1
+    return stats
+
+
+def reset_provider_attempts() -> None:
+    """清空窗口（测试隔离用，见 conftest autouse fixture）。"""
+    with _provider_attempts_lock:
+        _provider_attempts.clear()
+
+
 
 
 AUDIO_COBALT_PLATFORMS = frozenset(
@@ -278,6 +343,7 @@ class VideoResolver:
                     "success": True,
                     "error": None
                 })
+                record_provider_attempt(provider_name, True)
 
                 # 记录完整的解析日志（用于分析和优化）
                 logger.debug(f"Resolution log: {resolution_log}")
@@ -296,9 +362,12 @@ class VideoResolver:
                     "success": False,
                     "error": f"terminal: {str(e)}",
                 })
+                record_provider_attempt(provider_name, False)
                 raise VideoResolverError(
                     f"Video unavailable (terminal) for platform '{platform}', "
-                    f"video_id '{video_id}': {str(e)}"
+                    f"video_id '{video_id}': {str(e)}",
+                    attempts=resolution_log["attempts"],
+                    attempts_recorded=True,
                 )
 
             except (VideoNotFoundError, ProviderError) as e:
@@ -315,6 +384,7 @@ class VideoResolver:
                     "success": False,
                     "error": str(e)
                 })
+                record_provider_attempt(provider_name, False)
 
                 continue  # 尝试下一个提供者
 
@@ -333,6 +403,7 @@ class VideoResolver:
                     "success": False,
                     "error": f"Unexpected error: {str(e)}"
                 })
+                record_provider_attempt(provider_name, False)
 
                 continue
 
@@ -353,7 +424,9 @@ class VideoResolver:
 
         raise VideoResolverError(
             f"All providers failed for platform '{platform}', video_id '{video_id}'. "
-            f"Errors: [{error_details}]"
+            f"Errors: [{error_details}]",
+            attempts=resolution_log["attempts"],
+            attempts_recorded=True,
         )
 
     def _adapt_data(

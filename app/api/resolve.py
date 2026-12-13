@@ -16,7 +16,12 @@ from ..core.config import settings
 from .deps import verify_api_key
 from ..core.database import session_scope
 from ..services.url_parser import normalize_wechat_channels_url, url_parser
-from ..services.video_resolver import VideoResolver, VideoResolverError
+from ..services.video_resolver import (
+    VideoResolver,
+    VideoResolverError,
+    record_provider_attempt,
+)
+from ..utils.validators import normalize_title_and_description
 from ..services.providers.base import AudioNotAvailableError
 from ..services.cache import CacheService
 from ..services.translation.openai import (
@@ -355,6 +360,9 @@ async def resolve_url(
         raise HTTPException(status_code=400, detail=str(e))
     except VideoResolverError as e:
         logger.error(f"Video resolution failed: {e}")
+        # 兜底：真实链路已在 resolver 内逐次记录 attempt；此处只在异常携带
+        # attempts 且窗口尚无本次记录时补最后一次，避免双计（#100）。
+        _record_error_attempts(e)
         log_data["error_msg"] = str(e)[:500]
         return ResolveResponse(success=False, error=str(e))
     except Exception as e:
@@ -371,11 +379,28 @@ async def resolve_url(
 
 
 def _public_origin(http_request: Request) -> str:
-    """显式 PUBLIC_BASE_URL 优先；未配置则用当前请求的 Host。"""
+    """显式 PUBLIC_BASE_URL 优先；哨兵 auto（或防御性留空）用当前请求的 Host。"""
     configured = (settings.PUBLIC_BASE_URL or "").strip()
-    if configured:
+    if configured and configured.lower() != "auto":
         return configured.rstrip("/")
     return str(http_request.base_url).rstrip("/")
+
+
+def _record_error_attempts(error: VideoResolverError) -> None:
+    """全失败分支补记最后一次 attempt（#100）：仅当异常携带 attempts 且
+    resolver 未已记录（真实链路已逐次记录）时补记最后一次，避免双计。"""
+    if getattr(error, "attempts_recorded", False):
+        return
+    attempts = getattr(error, "attempts", None) or []
+    if not attempts:
+        return
+    last = attempts[-1]
+    if isinstance(last, dict):
+        provider, success = last.get("provider"), bool(last.get("success"))
+    else:
+        provider, success = getattr(last, "provider", None), bool(getattr(last, "success", False))
+    if provider:
+        record_provider_attempt(provider, success)
 
 
 def _absolutize_video_url(video_url: str, public_origin: str) -> str:
@@ -396,12 +421,19 @@ def _build_response(
     translation_status: Optional[TranslationStatus] = None,
     public_origin: str = "",
 ) -> VideoInfoResponse:
-    """Build VideoInfoResponse from VideoInfo object."""
+    """Build VideoInfoResponse from VideoInfo object.
+
+    title/description 在此单一边界统一规范化（#104）：函数幂等，旧缓存
+    命中（12h 内）也立刻满足新契约。
+    """
+    norm_title, norm_description = normalize_title_and_description(
+        video_info.title, video_info.description
+    )
     return VideoInfoResponse(
         platform=video_info.platform,
         video_id=video_info.video_id,
-        title=video_info.title,
-        description=video_info.description,
+        title=norm_title,
+        description=norm_description,
         translated_description=translated_desc,
         translation_status=translation_status,
         author_name=video_info.author_name,

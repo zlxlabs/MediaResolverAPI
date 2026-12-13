@@ -8,6 +8,8 @@ import importlib.metadata
 import os
 from pathlib import Path
 from typing import ClassVar, List, Optional
+from urllib.parse import urlparse
+
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
@@ -26,8 +28,36 @@ class Settings(BaseSettings):
     # 镜像构建时由 build-arg 注入，用于 /health 可观测与故障对账
     GIT_SHA: str = "unknown"
     DEBUG: bool = False
-    # 对外公开基址。留空则 API 层用当前请求的 Host 推导；仅在反代未透传正确 Host 时才需要设置。
+    # 对外公开基址（#85）：生产必填合法 http(s)://host[:port]；本地开发按请求
+    # Host 推导须显式填哨兵 "auto"；留空只在 Settings() 纯构造时合法，lifespan
+    # 启动校验会拒绝（见 app/main.py PUBLIC-BASE-URL-MISSING）。
     PUBLIC_BASE_URL: str = ""
+
+    @field_validator("PUBLIC_BASE_URL", mode="before")
+    @classmethod
+    def _validate_public_base_url(cls, value):
+        """非空非 auto 时须为合法 http(s)://host[:port]，并去尾斜杠规范化。"""
+        if value is None:
+            return ""
+        text = str(value).strip()
+        if not text or text.lower() == "auto":
+            return text.lower() if text.lower() == "auto" else ""
+        parsed = urlparse(text)
+        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
+            raise ValueError(
+                "PUBLIC_BASE_URL must be 'auto' or a valid http(s)://host[:port]"
+            )
+        try:
+            parsed.port  # 越界端口触发 ValueError
+        except ValueError as exc:
+            raise ValueError(
+                "PUBLIC_BASE_URL must be 'auto' or a valid http(s)://host[:port]"
+            ) from exc
+        if parsed.username or parsed.password or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+            raise ValueError(
+                "PUBLIC_BASE_URL must be 'auto' or a valid http(s)://host[:port] (no path/query/fragment)"
+            )
+        return text.rstrip("/")
 
     # Database
     DATABASE_URL: str = "sqlite:///./data/media_resolver.db"

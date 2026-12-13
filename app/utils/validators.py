@@ -3,6 +3,7 @@
 """
 
 import re
+import unicodedata
 from typing import Optional
 from urllib.parse import urlparse
 
@@ -67,3 +68,199 @@ def is_chinese_text(text: str) -> bool:
 
     # 如果中文字符占比超过30%，认为是中文文本
     return (chinese_chars / total_chars) > 0.3
+
+
+# ---------------------------------------------------------------------------
+# 对外契约：title 单行短标题 + description 完整文案（#104）
+# ---------------------------------------------------------------------------
+
+_LINE_BREAKS_RE = re.compile(r"\r\n|\r|\u2028|\u2029")
+# 控制字符（含零宽/BOM/方向控制）：不进标题派生与宽度计算。\t 由空白折叠处理。
+_CONTROL_RE = re.compile(
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]"
+)
+# 行尾连续的 #话题 / #话题# / @某人 / 裸 URL（须为词首 token，句中实体不剥）。
+_TRAILING_ENTITY_RE = re.compile(
+    r"(?:^|\s)(?:#[^\s#]+#?|@[^\s@]+|https?://\S+|www\.\S+)\s*$"
+)
+# 无空白黏连的行尾 #话题（如中文文案后直接跟 #话题#）。仅限 #，避免误伤邮箱的 @。
+_TRAILING_ATTACHED_HASHTAG_RE = re.compile(r"#[^\s#]+#?\s*$")
+_BOUNDARY_PUNCT = "，。！？、；：,.!?;:|｜/—-·"
+_ELLIPSIS = "\u2026"
+# 旧缓存签名：标题 == description[:50] + "..."（三平台旧粗截断产物）。
+_OLD_CACHE_PREFIX_LEN = 50
+
+_ZWJ = "\u200d"
+_VARIATION_SELECTORS = frozenset(chr(c) for c in range(0xFE00, 0xFE10))
+_SKIN_TONES = frozenset(chr(c) for c in range(0x1F3FB, 0x1F400))
+_REGIONAL_INDICATORS = frozenset(chr(c) for c in range(0x1F1E6, 0x1F200))
+_KEYCAP = "\u20e3"
+
+
+def _normalize_line_breaks(text: str) -> str:
+    return _LINE_BREAKS_RE.sub("\n", text)
+
+
+def _strip_controls(text: str) -> str:
+    return _CONTROL_RE.sub("", text)
+
+
+def _char_display_width(ch: str) -> int:
+    if unicodedata.combining(ch):
+        return 0
+    if unicodedata.east_asian_width(ch) in ("W", "F"):
+        return 2
+    cp = ord(ch)
+    # 部分 emoji 的 EAW 为 N（如 ❤ U+2764、⭐ U+2B50），按常用 emoji 区间计 2。
+    if (
+        0x1F000 <= cp <= 0x1FAFF
+        or 0x2600 <= cp <= 0x27BF
+        or cp in (0x2764, 0x2B50, 0x2B55)
+    ):
+        return 2
+    return 1
+
+
+def _grapheme_clusters(text: str) -> list[str]:
+    """按字形簇切分（组合记号/肤色/VS/国旗/ZWJ 序列不拆开）。"""
+    clusters: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        start = i
+        i += 1
+        if text[start] in _REGIONAL_INDICATORS and i < n and text[i] in _REGIONAL_INDICATORS:
+            i += 1
+        while i < n:
+            ch = text[i]
+            if unicodedata.combining(ch) or ch in _VARIATION_SELECTORS or ch in _SKIN_TONES or ch == _KEYCAP:
+                i += 1
+                continue
+            if ch == _ZWJ and i + 1 < n:
+                i += 2  # ZWJ + 下一基字（其组合修饰由后续循环吸收）
+                continue
+            break
+        clusters.append(text[start:i])
+    return clusters
+
+
+def _cluster_width(cluster: str) -> int:
+    return max((_char_display_width(ch) for ch in cluster if ch != _ZWJ), default=0)
+
+
+def _display_width(text: str) -> int:
+    return sum(_cluster_width(c) for c in _grapheme_clusters(_strip_controls(text)))
+
+
+def _truncate_display(text: str, max_width: int) -> str:
+    """超宽时在词/标点边界按字形簇截断并加 …；宽度不含省略号时预算为 max_width-1。"""
+    if _display_width(text) <= max_width:
+        return text
+    budget = max_width - 1  # 给 …（宽 1）留位
+    if budget < 1:
+        return _ELLIPSIS if max_width >= 1 else ""
+    taken: list[str] = []
+    width = 0
+    clusters = _grapheme_clusters(text)
+    cut_at = len(clusters)
+    for idx, cluster in enumerate(clusters):
+        w = _cluster_width(cluster)
+        if width + w > budget:
+            cut_at = idx
+            break
+        taken.append(cluster)
+        width += w
+    candidate = "".join(taken).rstrip()
+    # 词中截断（两侧均为词字符）时优先回退到最近的空白/标点边界，避免半个词收尾。
+    next_cluster = clusters[cut_at] if cut_at < len(clusters) else ""
+    last_char = candidate[-1:] if candidate else ""
+    next_char = next_cluster[:1]
+    if last_char.isalnum() and next_char.isalnum():
+        boundary = max(candidate.rfind(" "), max((candidate.rfind(p) for p in _BOUNDARY_PUNCT), default=-1))
+        if boundary >= len(candidate) // 2 and boundary > 0:
+            candidate = candidate[:boundary].rstrip()
+    return candidate.rstrip() + _ELLIPSIS
+
+
+def _strip_trailing_entities(line: str) -> str:
+    prev = None
+    while prev != line:
+        prev = line
+        line = _TRAILING_ENTITY_RE.sub("", line).rstrip()
+        # 黏连的行尾 #话题：仅当前缀含实质内容时剥离，避免把整行话题误判为正文残留。
+        m = _TRAILING_ATTACHED_HASHTAG_RE.search(line)
+        if m and m.start() > 0 and not line[m.start() - 1].isspace():
+            line = line[:m.start()].rstrip()
+    return line
+
+
+def _derive_short_title(source: str, max_width: int) -> str:
+    """从文案派生单行短标题：逐行剥尾部实体、折叠空白，取首个有实质内容行。"""
+    normalized = _strip_controls(_normalize_line_breaks(source))
+    for raw_line in normalized.split("\n"):
+        line = _strip_trailing_entities(raw_line)
+        collapsed = " ".join(line.split())
+        if not collapsed:
+            continue
+        if any(ch.isalnum() for ch in collapsed):
+            return _truncate_display(collapsed, max_width)
+    return ""
+
+
+def _is_old_cache_truncated(title_core: str, description: str) -> bool:
+    prefix = title_core[:-3] if title_core.endswith("...") else None
+    return (
+        prefix is not None
+        and len(prefix) == _OLD_CACHE_PREFIX_LEN
+        and description.startswith(prefix)
+        and len(description) > _OLD_CACHE_PREFIX_LEN
+    )
+
+
+def normalize_title_and_description(
+    title: str, description: str, *, max_width: int = 80
+) -> tuple[str, str]:
+    """统一对外文本契约（#104），纯函数、幂等、零文本丢失。
+
+    - description 原样保留（含换行/话题，不截断）；若 description 为空而 title
+      含换行或超宽，完整 title 保底落到 description。
+    - title 为单行短标题（显示宽度 ≤ max_width，CJK 算 2）：原生短标题（单行、
+      不超宽、非旧缓存截断签名）原样保留；否则从文案派生（剥行尾话题/@/URL、
+      折叠空白、词边界安全截断）；整段无实质内容时返回 ""，不编造假标题。
+    """
+    title = title or ""
+    description = description or ""
+    max_width = max(1, int(max_width))
+
+    if not description.strip() and title.strip():
+        normalized_title = _normalize_line_breaks(title)
+        if "\n" in normalized_title.strip() or _display_width(title) > max_width:
+            description = title
+
+    if not title.strip():
+        return (_derive_short_title(description, max_width) if description else ""), description
+
+    title_for_check = _strip_controls(_normalize_line_breaks(title))
+    title_lines = [ln for ln in title_for_check.strip().split("\n")]
+    title_core = title_lines[0].strip() if len(title_lines) == 1 else ""
+
+    if title_core and _is_old_cache_truncated(title_core, description):
+        return _derive_short_title(description, max_width), description
+
+    # title 与 description 完全相同时 title 不是平台显式短标题，而是文案副本
+    # （TikTok/Twitter/微信视频号常见）：必须派生（剥尾部话题/@/URL），否则尾部
+    # #话题 会漏进短标题；派生结果幂等（派生后 title != description 走原生保留）。
+    if description.strip() and title.strip() == description.strip():
+        return _derive_short_title(description, max_width), description
+
+    # 原生短标题：单行、不超宽，原样保留（不剥尾部话题，不误伤平台显式短标题）。
+    if title_core and _display_width(title_core) <= max_width:
+        return title_core, description
+
+    # 需派生：title 与 description 相同（或 description 为空）时以完整文案为源；
+    # 其余情况 title 本身即待派生的多行/超长文案，以 title 为源。
+    if not description.strip() or title.strip() == description.strip():
+        source = description if description.strip() else title
+    else:
+        source = title
+    return _derive_short_title(source, max_width), description

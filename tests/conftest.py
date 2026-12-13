@@ -89,6 +89,28 @@ def disable_translation_startup_probe():
 
 
 @pytest.fixture(autouse=True)
+def default_public_base_url():
+    """#85：测试默认显式 auto（按请求 Host 推导），避免 lifespan 空配置拒启。
+
+    需要验证空配置拒启的用例自行 monkeypatch settings.PUBLIC_BASE_URL=""。
+    """
+    original = settings.PUBLIC_BASE_URL
+    settings.PUBLIC_BASE_URL = "auto"
+    yield
+    settings.PUBLIC_BASE_URL = original
+
+
+@pytest.fixture(autouse=True)
+def reset_provider_attempts():
+    """#100：隔离进程内 attempt 窗口，防止测试间状态串扰。"""
+    from app.services.video_resolver import reset_provider_attempts as _reset
+
+    _reset()
+    yield
+    _reset()
+
+
+@pytest.fixture(autouse=True)
 def reset_translation_service():
     """每个测试隔离翻译服务实例及其熔断状态。"""
     import app.api.resolve as resolve_module

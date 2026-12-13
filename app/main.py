@@ -87,8 +87,11 @@ async def lifespan(app: FastAPI):
         f"Starting {settings.APP_NAME} v{settings.APP_VERSION} ({settings.GIT_SHA})"
     )
     if not (settings.PUBLIC_BASE_URL or "").strip():
-        logger.warning(
-            "PUBLIC_BASE_URL 未设置，data.video_url 将按请求 Host 推导，跨机调用会拿到不可用地址"
+        # PUBLIC-BASE-URL-MISSING: 留空不得静默按请求 Host 推导（#85）；
+        # 本地开发须显式 PUBLIC_BASE_URL=auto，生产填合法公开基址。
+        raise RuntimeError(
+            "PUBLIC-BASE-URL-MISSING: PUBLIC_BASE_URL is empty; "
+            "set an explicit http(s)://host[:port] or PUBLIC_BASE_URL=auto for local development"
         )
     database.init_db()
     logger.info("Database initialized")

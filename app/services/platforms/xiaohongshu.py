@@ -162,9 +162,9 @@ class XiaohongshuService(BasePlatformService):
 
             create_time = self._parse_timestamp(self._pick(node, "time"))
 
-            title = self._pick(node, "title", default="") or (
-                description[:50] + "..." if len(description) > 50 else description
-            )
+            # 显式短标题原样保留；无显式标题时交完整文案，派生归 resolve
+            # 边界统一纯函数（#104），此处不再粗截断。
+            title = self._pick(node, "title", default="") or description
 
             return VideoInfo(
                 video_id=video_id,
