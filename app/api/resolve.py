@@ -18,6 +18,7 @@ from ..core.database import session_scope
 from ..services.url_parser import normalize_wechat_channels_url, url_parser
 from ..services.video_resolver import VideoResolver, VideoResolverError
 from ..services.providers.base import AudioNotAvailableError
+from ..utils.validators import normalize_title_and_description
 from ..services.cache import CacheService
 from ..services.translation.openai import (
     TranslationResult,
@@ -396,12 +397,19 @@ def _build_response(
     translation_status: Optional[TranslationStatus] = None,
     public_origin: str = "",
 ) -> VideoInfoResponse:
-    """Build VideoInfoResponse from VideoInfo object."""
+    """Build VideoInfoResponse from VideoInfo object.
+
+    title/description 在此单一边界统一规范化（#104）：纯函数幂等，
+    旧缓存命中也立刻满足新契约。
+    """
+    norm_title, norm_description = normalize_title_and_description(
+        video_info.title, video_info.description
+    )
     return VideoInfoResponse(
         platform=video_info.platform,
         video_id=video_info.video_id,
-        title=video_info.title,
-        description=video_info.description,
+        title=norm_title,
+        description=norm_description,
         translated_description=translated_desc,
         translation_status=translation_status,
         author_name=video_info.author_name,

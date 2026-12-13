@@ -154,8 +154,8 @@ class KuaishouService(BasePlatformService):
                 if not create_time:
                     logger.warning(f"无法解析快手创建时间: {timestamp_ms}")
 
-            # 快手没有明确的标题字段，使用描述前50个字符作为标题
-            title = description[:50] + "..." if len(description) > 50 else description
+            # 快手无原生标题：title=""，短标题由 resolve 边界统一派生（#104）。
+            title = ""
 
             return VideoInfo(
                 video_id=video_id,
