@@ -191,6 +191,10 @@ def test_truncated_translation_is_not_cached_and_can_be_retried(
     authed_client, db, monkeypatch
 ):
     import app.api.resolve as resolve_mod
+    import app.services.translation.openai as translation_mod
+
+    now = [1000.0]
+    monkeypatch.setattr(translation_mod.time, "monotonic", lambda: now[0])
 
     info = _video_info()
     resolver = _Resolver()
@@ -205,9 +209,7 @@ def test_truncated_translation_is_not_cached_and_can_be_retried(
     monkeypatch.setattr(settings, "OPENAI_MODEL_FALLBACKS", "")
 
     translated = "完整的中文译文"
-    upstream = iter(
-        [("length", "截断的译"), ("length", "仍然截断"), ("stop", translated)]
-    )
+    upstream = iter([("length", "截断的译"), ("stop", translated)])
     requests = []
 
     def handle(request):
@@ -228,31 +230,219 @@ def test_truncated_translation_is_not_cached_and_can_be_retried(
         partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
     )
     request_body = {"url": f"https://www.tiktok.com/@author/video/{info.video_id}"}
-    for attempt, (status, expected_text) in enumerate(
-        [("failed", None), ("failed", None), ("ok", translated)], start=1
-    ):
-        response = authed_client.post("/api/resolve", json=request_body)
-        assert response.status_code == 200
-        payload = response.json()
-        assert payload["success"] is True
-        assert payload["data"]["translation_status"] == status
-        assert payload["data"]["translated_description"] == expected_text
 
-        db.expire_all()
-        cached = (
-            db.query(VideoCache).filter_by(platform="tiktok", video_id=info.video_id).one()
-        )
-        assert cached.translated_desc == expected_text
+    # 第一次：上游因 length 截断，不写 SQLite 译文且写入负缓存
+    first = authed_client.post("/api/resolve", json=request_body)
+    assert first.status_code == 200
+    assert first.json()["success"] is True
+    assert first.json()["data"]["translation_status"] == "failed"
+    assert first.json()["data"]["translated_description"] is None
+    db.expire_all()
+    assert (
+        db.query(VideoCache)
+        .filter_by(platform="tiktok", video_id=info.video_id)
+        .one()
+        .translated_desc
+        is None
+    )
+    assert len(requests) == 1
+    assert requests[0].method == "POST"
+    assert requests[0].url == "https://translation.example/v1/chat/completions"
+    sent_json = json.loads(requests[0].content)
+    assert sent_json["max_tokens"] >= 1024
+    assert info.description in sent_json["messages"][1]["content"].splitlines()
 
-        assert len(requests) == attempt
-        sent = requests[-1]
-        assert sent.method == "POST"
-        assert sent.url == "https://translation.example/v1/chat/completions"
-        assert sent.content == requests[0].content
-        prompt = json.loads(sent.content)["messages"][1]["content"]
-        assert info.description in prompt.splitlines()
+    # 第二次（负缓存 TTL 内）：命中负缓存，不再向上游发请求
+    second = authed_client.post("/api/resolve", json=request_body)
+    assert second.status_code == 200
+    assert second.json()["success"] is True
+    assert second.json()["data"]["translation_status"] == "failed"
+    assert second.json()["data"]["translated_description"] is None
+    db.expire_all()
+    assert (
+        db.query(VideoCache)
+        .filter_by(platform="tiktok", video_id=info.video_id)
+        .one()
+        .translated_desc
+        is None
+    )
+    assert len(requests) == 1
+
+    # 负缓存 TTL 过期后：可重新向翻译上游请求并回填完整译文
+    now[0] += settings.CACHE_TTL_HOURS * 3600.0 + 1.0
+    third = authed_client.post("/api/resolve", json=request_body)
+    assert third.status_code == 200
+    assert third.json()["success"] is True
+    assert third.json()["data"]["translation_status"] == "ok"
+    assert third.json()["data"]["translated_description"] == translated
+    db.expire_all()
+    assert (
+        db.query(VideoCache)
+        .filter_by(platform="tiktok", video_id=info.video_id)
+        .one()
+        .translated_desc
+        == translated
+    )
+    assert len(requests) == 2
+    assert requests[-1].content == requests[0].content
 
     resolve.assert_awaited_once()
+
+
+def test_resolve_truncated_primary_skips_fallback_and_suppresses_repeat_call(
+    authed_client, db, monkeypatch
+):
+    """#95：首模型 length 截断不调用备用模型、不落半截缓存、重复请求不打上游，正常短文本照常缓存。"""
+    import app.api.resolve as resolve_mod
+
+    info_truncated = _video_info("7592102779420115355")
+    info_truncated.description = "Truncated English description"
+    info_ok = _video_info("7592102779420115356")
+    info_ok.description = "Short normal English description"
+
+    class _ByIdResolver:
+        async def resolve(self, **kwargs):
+            vid = kwargs["video_id"]
+            return (info_truncated if vid == info_truncated.video_id else info_ok), "tikhub"
+
+    monkeypatch.setattr(resolve_mod, "get_video_resolver", lambda: _ByIdResolver())
+    monkeypatch.setattr(settings, "CACHE_ENABLED", True)
+    monkeypatch.setattr(settings, "TRANSLATION_ENABLED", True)
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(settings, "OPENAI_API_BASE", "https://translation.example/v1")
+    monkeypatch.setattr(settings, "OPENAI_MODEL", "model-a")
+    monkeypatch.setitem(settings.__dict__, "OPENAI_MODEL_FALLBACKS", "model-b")
+
+    models_called = []
+
+    def handle(request):
+        body = json.loads(request.content)
+        model = body["model"]
+        models_called.append(model)
+        prompt = body["messages"][1]["content"]
+        if info_truncated.description in prompt and model == "model-a":
+            return httpx.Response(
+                200,
+                json={"choices": [{"finish_reason": "length", "message": {"content": "半截"}}]},
+            )
+        return httpx.Response(
+            200,
+            json={"choices": [{"finish_reason": "stop", "message": {"content": "正常中文译文"}}]},
+        )
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+
+    trunc_url = f"https://www.tiktok.com/@author/video/{info_truncated.video_id}"
+    r1 = authed_client.post("/api/resolve", json={"url": trunc_url})
+    r2 = authed_client.post("/api/resolve", json={"url": trunc_url})
+    assert r1.status_code == 200 and r2.status_code == 200
+    assert r1.json()["data"]["translation_status"] == "failed"
+    assert r1.json()["data"]["translated_description"] is None
+    assert r2.json()["data"]["translation_status"] == "failed"
+    assert r2.json()["data"]["translated_description"] is None
+    assert models_called == ["model-a"]
+    db.expire_all()
+    assert (
+        db.query(VideoCache)
+        .filter_by(video_id=info_truncated.video_id)
+        .one()
+        .translated_desc
+        is None
+    )
+
+    ok_url = f"https://www.tiktok.com/@author/video/{info_ok.video_id}"
+    r3 = authed_client.post("/api/resolve", json={"url": ok_url})
+    assert r3.status_code == 200
+    assert r3.json()["data"]["translation_status"] == "ok"
+    assert r3.json()["data"]["translated_description"] == "正常中文译文"
+    db.expire_all()
+    assert (
+        db.query(VideoCache).filter_by(video_id=info_ok.video_id).one().translated_desc
+        == "正常中文译文"
+    )
+
+
+def test_resolve_after_startup_probe_bounds_timeout_and_opens_circuit_on_500(
+    authed_client, db, monkeypatch
+):
+    """#99：启动探测成功后网关超时/500，单次 resolve 在预算内返回完整视频字段，3 次后熔断且零上游访问。"""
+    import time
+    import app.api.resolve as resolve_mod
+    from app.services.translation.openai import probe_translation_upstream
+
+    monkeypatch.setattr(resolve_mod, "get_video_resolver", lambda: _Resolver())
+    monkeypatch.setattr(settings, "CACHE_ENABLED", True)
+    monkeypatch.setattr(settings, "TRANSLATION_ENABLED", True)
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "test-key")
+    monkeypatch.setattr(settings, "OPENAI_API_BASE", "https://translation.example/v1")
+    monkeypatch.setattr(settings, "OPENAI_MODEL", "model-a")
+    monkeypatch.setitem(settings.__dict__, "OPENAI_MODEL_FALLBACKS", "model-b")
+
+    mode = ["probe_ok"]
+    models_called = []
+
+    class _GatewayClient:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, traceback):
+            return None
+
+        async def post(self, *args, **kwargs):
+            models_called.append(kwargs["json"]["model"])
+            if mode[0] == "probe_ok":
+                return httpx.Response(
+                    200,
+                    json={"choices": [{"finish_reason": "stop", "message": {"content": "探测成功"}}]},
+                )
+            if mode[0] == "timeout":
+                await asyncio.sleep(0.5)
+                return httpx.Response(504, json={"error": {"message": "timeout"}})
+            return httpx.Response(500, json={"error": {"message": "internal error"}})
+
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: _GatewayClient())
+
+    service = resolve_mod.get_translation_service()
+    service.total_timeout_seconds = 0.08
+    probe = asyncio.run(probe_translation_upstream(service))
+    assert probe.status == TranslationStatus.ok
+    assert service.circuit_open is False
+
+    url = f"https://www.tiktok.com/@author/video/{_video_info().video_id}"
+    mode[0] = "timeout"
+    started = time.monotonic()
+    r1 = authed_client.post("/api/resolve", json={"url": url})
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.4
+    assert r1.status_code == 200
+    d1 = r1.json()["data"]
+    assert d1["translation_status"] == "failed"
+    assert d1["translated_description"] is None
+    assert d1["video_url"] == "https://cdn.example/video.mp4"
+    assert d1["title"] == "A video"
+
+    mode[0] = "http_500"
+    r2 = authed_client.post("/api/resolve", json={"url": url})
+    r3 = authed_client.post("/api/resolve", json={"url": url})
+    assert r2.json()["data"]["translation_status"] == "failed"
+    assert r3.json()["data"]["translation_status"] == "failed"
+    assert service.circuit_open is True
+    assert models_called == ["model-a", "model-a", "model-a", "model-a"]
+
+    # 冷却期内后续请求零上游访问，健康口反映熔断开启
+    r4 = authed_client.post("/api/resolve", json={"url": url})
+    assert r4.status_code == 200
+    assert r4.json()["data"]["translation_status"] == "failed"
+    assert r4.json()["data"]["video_url"] == "https://cdn.example/video.mp4"
+    assert len(models_called) == 4
+    assert authed_client.get("/health/translation").json() == {
+        "status": "unavailable",
+        "circuit_open": True,
+    }
 
 
 def test_late_translation_does_not_overwrite_refreshed_source(tmp_path, monkeypatch):
