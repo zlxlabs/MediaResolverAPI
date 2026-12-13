@@ -3,12 +3,12 @@
 """
 
 from contextlib import contextmanager
+from datetime import datetime, timezone
 import sqlite3
 
-from sqlalchemy import Boolean, Column, DateTime, Integer, String, create_engine, event
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Integer, String, create_engine, event
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy.sql import func
 
 from .config import settings
 
@@ -56,9 +56,15 @@ class ProviderAttempt(Base):
     __tablename__ = "provider_attempts"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
+    # 关联同事务落盘的 UsageLog（表名 api_usage_log）；旧/夹具 UsageLog 无关联行时为 NULL，走 dashboard 的孤儿分支聚合。
+    usage_log_id = Column(Integer, ForeignKey("api_usage_log.id"), index=True, nullable=True)
     provider = Column(String(50), index=True, nullable=False)
     success = Column(Boolean, nullable=False)
-    created_at = Column(DateTime, index=True, nullable=False, server_default=func.now())
+    # 显式 Python UTC naive，不依赖数据库会话时区的 server_default=func.now()。
+    created_at = Column(
+        DateTime, index=True, nullable=False,
+        default=lambda: datetime.now(timezone.utc).replace(tzinfo=None),
+    )
 
 
 def get_db():

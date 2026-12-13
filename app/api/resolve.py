@@ -140,22 +140,28 @@ def _insert_usage_log(db, log_data: dict, duration_ms: int) -> None:
     from ..core.database import ProviderAttempt
     from ..models.usage_log import UsageLog
 
-    db.add(
-        UsageLog(
-            platform=log_data["platform"],
-            video_id=log_data["video_id"],
-            provider=log_data["provider"],
-            cache_hit=log_data["cache_hit"],
-            success=log_data["success"],
-            error_msg=log_data["error_msg"],
-            duration_ms=duration_ms,
-        )
+    usage_log = UsageLog(
+        platform=log_data["platform"],
+        video_id=log_data["video_id"],
+        provider=log_data["provider"],
+        cache_hit=log_data["cache_hit"],
+        success=log_data["success"],
+        error_msg=log_data["error_msg"],
+        duration_ms=duration_ms,
     )
+    db.add(usage_log)
+    db.flush()  # 同一事务内先拿到 usage_log.id，attempts 据此关联（commit 前原子性不变）
     # 同一 session、同一 commit：UsageLog 与 ProviderAttempt 原子落盘（零缓冲、零独立事务）。
     # 缓存命中时 log_data 无 attempts，不写 attempt 行（不计 provider 调用）。
     if not log_data.get("cache_hit"):
         for provider_name, success in log_data.get("attempts") or []:
-            db.add(ProviderAttempt(provider=provider_name, success=bool(success)))
+            db.add(
+                ProviderAttempt(
+                    usage_log_id=usage_log.id,
+                    provider=provider_name,
+                    success=bool(success),
+                )
+            )
     db.commit()
 
 

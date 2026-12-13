@@ -11,7 +11,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from loguru import logger
-from sqlalchemy import case
+from sqlalchemy import case, select, union_all
 from sqlalchemy import func as sa_func
 from sqlalchemy.orm import Session
 
@@ -189,47 +189,36 @@ def provider_health(db: Session = Depends(get_db)):
         cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
         cutoff_naive = cutoff.replace(tzinfo=None)
 
-        has_attempts = db.query(ProviderAttempt.id).count() > 0
-        if has_attempts:
-            rows = (
-                db.query(
-                    ProviderAttempt.provider,
-                    sa_func.count(ProviderAttempt.id),
-                    sa_func.sum(case((ProviderAttempt.success == True, 1), else_=0)),
-                )
-                .filter(ProviderAttempt.created_at >= cutoff_naive)
-                .group_by(ProviderAttempt.provider)
-                .all()
-            )
-        else:
-            # provider_attempts 整表为空时回退 UsageLog（兼容直接灌 UsageLog 的既有单测）。
-            rows = (
-                db.query(
-                    UsageLog.provider,
-                    sa_func.count(UsageLog.id),
-                    sa_func.sum(case((UsageLog.success == True, 1), else_=0)),
-                )
-                .filter(
-                    UsageLog.created_at >= cutoff,
-                    UsageLog.cache_hit == False,
-                    UsageLog.provider.isnot(None),
-                )
-                .group_by(UsageLog.provider)
-                .all()
-            )
+        # 单条原子 SQL（UNION ALL）：新尝试走 provider_attempts；无 usage_log_id 关联的
+        # 升级前/夹具 UsageLog 走孤儿分支；有 attempts 关联的 UsageLog 被 NOT EXISTS 排除，不双计。
+        # 无全表 COUNT 选源：并发写入下选源竞态与升级丢历史一并消除。
+        attempts_q = select(
+            ProviderAttempt.provider.label("provider"),
+            ProviderAttempt.success.label("success"),
+        ).where(ProviderAttempt.created_at >= cutoff_naive)
+        linked_exists = select(1).where(
+            ProviderAttempt.usage_log_id == UsageLog.id
+        ).exists()
+        orphan_usage_q = select(
+            UsageLog.provider.label("provider"),
+            UsageLog.success.label("success"),
+        ).where(
+            UsageLog.created_at >= cutoff_naive,
+            UsageLog.cache_hit == False,
+            UsageLog.provider.isnot(None),
+            ~linked_exists,
+        )
+        combined = union_all(attempts_q, orphan_usage_q).subquery()
+        rows = db.execute(
+            select(
+                combined.c.provider,
+                sa_func.count(),
+                sa_func.sum(case((combined.c.success == True, 1), else_=0)),
+            ).group_by(combined.c.provider)
+        ).all()
         stats_map = {p: (int(t or 0), int(s or 0)) for p, t, s in rows if p}
 
-        usage_providers = {
-            row[0]
-            for row in db.query(UsageLog.provider)
-            .filter(UsageLog.created_at >= cutoff, UsageLog.provider.isnot(None))
-            .distinct()
-            .all()
-            if row[0]
-        }
-        providers = sorted(
-            {"tikhub", "cobalt", "justoneapi", "ytdlp"} | set(stats_map) | usage_providers
-        )
+        providers = sorted({"tikhub", "cobalt", "justoneapi", "ytdlp"} | set(stats_map))
         results = []
 
         for provider_name in providers:
