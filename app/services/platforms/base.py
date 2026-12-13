@@ -4,8 +4,8 @@
 """
 
 from abc import ABC, abstractmethod
-from typing import Optional, Dict, Any
-from dataclasses import dataclass
+from typing import Optional, Dict, Any, List, Tuple
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 
@@ -49,6 +49,9 @@ class VideoInfo:
 
     # 原始数据
     raw_data: Optional[Dict[str, Any]] = None
+
+    # 本次解析的 provider 尝试记录 (provider, success)；仅内存传递，不进 to_dict/缓存序列化
+    provider_attempts: List[Tuple[str, bool]] = field(default_factory=list)
 
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典格式"""
