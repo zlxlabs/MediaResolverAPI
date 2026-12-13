@@ -12,13 +12,15 @@ from __future__ import annotations
 
 import asyncio
 import enum
+from functools import partial
 import os
 import re
 import shutil
 import time
 from pathlib import Path
-from typing import Callable, Coroutine, Optional
+from typing import BinaryIO, Callable, Coroutine, Optional
 
+import anyio
 from loguru import logger
 
 from ..core.config import settings
@@ -145,6 +147,12 @@ def consume_failure(space_id: str) -> Optional[tuple[int, str]]:
     return _failures.pop(space_id, None)
 
 
+def _active_task_ids() -> set[str]:
+    return {
+        space_id for space_id, task in _tasks.items() if not task.done()
+    }
+
+
 async def start(space_id: str, factory: Callable[[], Coroutine[None, None, None]]) -> bool:
     """单飞 spawn：已有进行中任务时不重复 spawn（返回 False）。
 
@@ -161,9 +169,11 @@ async def start(space_id: str, factory: Callable[[], Coroutine[None, None, None]
             _reap_done_entry(active_id)
         if len(_tasks) >= _MAX_MATERIALIZATION_TASKS:
             raise SpaceCacheAdmissionError("X Space materialization queue is full")
-        min_free_bytes = settings.SPACE_CACHE_MIN_FREE_MB * 1024 * 1024
-        if min_free_bytes > 0 and _disk_free_bytes() < min_free_bytes:
-            raise SpaceCacheAdmissionError("storage below watermark")
+        if settings.SPACE_CACHE_MIN_FREE_MB > 0:
+            active_ids = _active_task_ids()
+            await anyio.to_thread.run_sync(
+                partial(ensure_free_space, active_ids=active_ids)
+            )
         created = asyncio.create_task(factory())
         _tasks[space_id] = created
         return True
@@ -302,9 +312,7 @@ def sweep() -> dict[str, int]:
     directory = cache_dir()
     if not directory.is_dir():
         return stats
-    active_ids = {
-        space_id for space_id, task in _tasks.items() if not task.done()
-    }
+    active_ids = _active_task_ids()
     ttl_seconds = settings.SPACE_CACHE_TTL_HOURS * 3600
     now = time.time()
     for final in sorted(directory.glob(f"*{FINAL_SUFFIX}")):
@@ -332,10 +340,48 @@ def sweep() -> dict[str, int]:
     return stats
 
 
-def _evict_to_watermark(stats: dict[str, int], active_ids: set[str]) -> None:
+def ensure_free_space(
+    reserve_bytes: int = 0,
+    *,
+    active_ids: Optional[set[str]] = None,
+) -> dict[str, int]:
+    """低于水位时先驱逐非活跃缓存（严格高出余量），仍不足再抛准入异常。"""
+    stats = {"ttl_removed": 0, "watermark_removed": 0, "part_removed": 0}
+    if settings.SPACE_CACHE_MIN_FREE_MB <= 0:
+        return stats
     min_free_bytes = settings.SPACE_CACHE_MIN_FREE_MB * 1024 * 1024
-    if settings.SPACE_CACHE_MIN_FREE_MB <= 0 or _disk_free_bytes() >= min_free_bytes:
-        return
+    required_bytes = min_free_bytes + max(0, reserve_bytes)
+    free_bytes = _disk_free_bytes()
+    if free_bytes >= required_bytes:
+        return stats
+    if active_ids is None:
+        active_ids = _active_task_ids()
+    free_bytes = _evict_to_watermark(
+        stats,
+        active_ids,
+        reserve_bytes=max(0, reserve_bytes),
+        initial_free_bytes=free_bytes,
+    )
+    if free_bytes < required_bytes:
+        raise SpaceCacheAdmissionError("storage below watermark")
+    return stats
+
+
+def _evict_to_watermark(
+    stats: dict[str, int],
+    active_ids: set[str],
+    *,
+    reserve_bytes: int = 0,
+    initial_free_bytes: Optional[int] = None,
+) -> int:
+    if settings.SPACE_CACHE_MIN_FREE_MB <= 0:
+        return 0
+    min_free_bytes = settings.SPACE_CACHE_MIN_FREE_MB * 1024 * 1024
+    required_bytes = min_free_bytes + max(0, reserve_bytes)
+    free_bytes = _disk_free_bytes() if initial_free_bytes is None else initial_free_bytes
+    if free_bytes >= required_bytes:
+        return free_bytes
+    evict_target = required_bytes + _MIN_FINAL_BYTES
     directory = cache_dir()
     candidates = list(directory.glob(f"*{FINAL_SUFFIX}"))
     now = time.time()
@@ -351,7 +397,9 @@ def _evict_to_watermark(stats: dict[str, int], active_ids: set[str]) -> None:
         candidates.append(part)
     candidates.sort(key=_mtime_of)
     for candidate in candidates:
-        if _disk_free_bytes() >= min_free_bytes:
+        if initial_free_bytes is None:
+            free_bytes = _disk_free_bytes()
+        if free_bytes >= evict_target:
             break
         logger.warning(
             "twitter_space cache below watermark, evicting oldest item name={}",
@@ -361,6 +409,9 @@ def _evict_to_watermark(stats: dict[str, int], active_ids: set[str]) -> None:
         stats["watermark_removed"] += 1
         if candidate.name.endswith(PART_SUFFIX):
             stats["part_removed"] += 1
+        if initial_free_bytes is not None:
+            free_bytes = _disk_free_bytes()
+    return free_bytes
 
 
 def _mtime_of(path: Path) -> float:

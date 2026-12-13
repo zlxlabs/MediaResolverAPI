@@ -9,9 +9,12 @@ import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
+import urllib.error
 
 import pytest
 from loguru import logger
+from yt_dlp.networking.exceptions import HTTPError as YtdlpHTTPError
 from yt_dlp.utils import DownloadError
 
 from app.api.resolve import URL_FALLBACK_PLATFORMS
@@ -25,6 +28,7 @@ from app.services.providers.base import (
 )
 from app.services.providers.ytdlp import (
     SpaceNotReplayError,
+    YtdlpExtractionError,
     YtdlpProvider,
     _EnqueuedSubmissionError,
 )
@@ -137,6 +141,8 @@ class TestYtdlpProvider:
             "Twitter Space ended and replay is disabled",
             "Twitter Space not started yet",
             "Twitter Space ended but not downloadable yet",
+            "Twitter Space is no longer available",
+            "Twitter Space does not exist",
         ],
     )
     async def test_unavailable_family_maps_video_not_found(
@@ -146,7 +152,52 @@ class TestYtdlpProvider:
             monkeypatch,
             DownloadError(f"ERROR: [TwitterSpaces] {SPACE_ID}: {message}"),
         )
-        with pytest.raises(VideoNotFoundError):
+        with pytest.raises(VideoNotFoundError) as exc_info:
+            await _fetch(YtdlpProvider())
+        space_cache._record_failure(SPACE_ID, exc_info.value)
+        assert space_cache.consume_failure(SPACE_ID)[0] == 404
+
+    @pytest.mark.parametrize(
+        "message",
+        [
+            "ERROR: Unable to download JSON metadata: HTTP Error 503: Service Unavailable",
+            "ERROR: Unable to download JSON metadata: HTTP Error 404: Not Found",
+            "ERROR: upstream service temporarily unavailable",
+            "ERROR: unexpected field not found",
+        ],
+    )
+    async def test_http_errors_and_generic_unavailable_map_to_extraction_error_502(
+        self, monkeypatch, message
+    ):
+        _patch_extract_error(monkeypatch, DownloadError(message))
+        with pytest.raises(YtdlpExtractionError) as exc_info:
+            await _fetch(YtdlpProvider())
+        space_cache._record_failure(SPACE_ID, exc_info.value)
+        assert space_cache.consume_failure(SPACE_ID)[0] == 502
+
+    @pytest.mark.parametrize(
+        "http_err_factory",
+        [
+            lambda: YtdlpHTTPError(
+                SimpleNamespace(status=503, reason="Service Unavailable")
+            ),
+            lambda: urllib.error.HTTPError(
+                "https://x.com/i/spaces/1", 503, "Service Unavailable", {}, None
+            ),
+        ],
+    )
+    async def test_download_error_with_http_exc_info_maps_to_extraction_error(
+        self, monkeypatch, http_err_factory
+    ):
+        http_err = http_err_factory()
+        _patch_extract_error(
+            monkeypatch,
+            DownloadError(
+                "ERROR: replay is disabled",
+                exc_info=(type(http_err), http_err, None),
+            ),
+        )
+        with pytest.raises(YtdlpExtractionError):
             await _fetch(YtdlpProvider())
 
     async def test_login_error_keeps_login_required_semantics(self, monkeypatch):

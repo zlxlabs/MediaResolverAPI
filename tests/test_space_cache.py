@@ -420,6 +420,67 @@ class TestSweep:
         assert not orphan.exists()
         assert fresh.exists()
 
+    def test_ensure_free_space_evicts_strictly_above_watermark(self, monkeypatch):
+        old1 = _make_final("1T" + "t" * 11, b"a" * 512)
+        old2 = _make_final("1U" + "u" * 11, b"b" * 4096)
+        new = _make_final("1V" + "v" * 11, b"c" * 1024)
+        now = time.time()
+        for path, age in ((old1, 3000), (old2, 2000), (new, 1000)):
+            os.utime(path, (now - age, now - age))
+        # old1 后刚好踩线 (1MB)，必须继续驱逐 old2 使可用空间严格高于水位+余量
+        fake = _FakeDiskUsage(
+            free_values=[1024**2 - 100, 1024**2, 1024**2 + 4096]
+        )
+        monkeypatch.setattr(space_cache, "_disk_free_bytes", lambda: fake(".").free)
+        monkeypatch.setattr(settings, "SPACE_CACHE_MIN_FREE_MB", 1)
+
+        stats = space_cache.ensure_free_space()
+        assert stats["watermark_removed"] == 2
+        assert not old1.exists()
+        assert not old2.exists()
+        assert new.exists()
+
+    def test_ensure_free_space_raises_after_evicting_if_still_below_watermark(
+        self, monkeypatch
+    ):
+        old = _make_final("1W" + "w" * 11, b"a" * 512)
+        fake = _FakeDiskUsage(free_values=[1024**2 - 500, 1024**2 - 100])
+        monkeypatch.setattr(space_cache, "_disk_free_bytes", lambda: fake(".").free)
+        monkeypatch.setattr(settings, "SPACE_CACHE_MIN_FREE_MB", 1)
+
+        with pytest.raises(
+            space_cache.SpaceCacheAdmissionError, match="storage below watermark"
+        ):
+            space_cache.ensure_free_space()
+        assert not old.exists()
+
+    async def test_start_evicts_inactive_final_before_admitting_and_keeps_active_part(
+        self, monkeypatch
+    ):
+        old = _make_final("1X" + "x" * 11, b"old-final")
+        active_id = "1Y" + "y" * 11
+        active_part = _make_part(active_id, b"active-part")
+        _age(active_part, space_cache._STALE_PART_GRACE_SECONDS + 60)
+        active_task = asyncio.create_task(asyncio.Event().wait())
+        space_cache._tasks[active_id] = active_task
+
+        fake = _FakeDiskUsage(free_values=[1024**2 - 100, 1024**2 + 4096])
+        monkeypatch.setattr(space_cache, "_disk_free_bytes", lambda: fake(".").free)
+        monkeypatch.setattr(settings, "SPACE_CACHE_MIN_FREE_MB", 1)
+
+        async def noop():
+            pass
+
+        try:
+            assert await space_cache.start(SPACE_ID, noop) is True
+            await space_cache._tasks[SPACE_ID]
+            assert not old.exists()
+            assert active_part.exists()
+        finally:
+            active_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await active_task
+
 
 class TestEnsureStarted:
     async def test_ensure_started_scan_once_and_sweep(self, monkeypatch):

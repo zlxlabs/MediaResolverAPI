@@ -819,6 +819,35 @@ class TestMaterializationIntegrity:
         assert not space_cache.final_path(SPACE_ID).exists()
         assert SPACE_ID not in space_cache._tasks
 
+    def test_midstream_low_disk_watermark_evicts_inactive_final_and_continues(
+        self, authed_client, spawn_record, monkeypatch
+    ):
+        """写入期间可用空间跌破水位但存在非活跃旧 final 时，先驱逐旧 final 并继续完成。"""
+        monkeypatch.setattr(settings, "SPACE_CACHE_MIN_FREE_MB", 1)
+        old_final = space_cache.final_path("1Z" + "z" * 11)
+        space_cache.ensure_dir()
+        old_final.write_bytes(b"old-cached-space")
+        free_seq = [10 * 1024**2, 10 * 1024**2, 1024**2 - 1, 10 * 1024**2]
+        idx = {"n": 0}
+
+        def next_free():
+            val = free_seq[min(idx["n"], len(free_seq) - 1)]
+            idx["n"] += 1
+            return val
+
+        monkeypatch.setattr(space_cache, "_disk_free_bytes", next_free)
+        _patch_provider(monkeypatch, [_meta()])
+        _patch_playlist(monkeypatch, PLAYLIST_TEXT, [SEG_1])
+        _patch_segment_chunks(monkeypatch, {SEG_1: [b"seg"]})
+
+        first = authed_client.get(f"/api/stream/twitter_space/{SPACE_ID}")
+        assert first.status_code == 202
+        resp = _poll_until_terminal(authed_client)
+
+        assert resp.status_code == 200
+        assert not old_final.exists()
+        assert space_cache.final_path(SPACE_ID).exists()
+
     def test_segment_count_mismatch_blocks_publish(
         self, authed_client, spawn_record, monkeypatch
     ):
@@ -924,6 +953,35 @@ class TestCacheFailureSurface:
                 assert SPACE_ID not in space_cache._tasks
             finally:
                 gate.set()
+
+    def test_low_disk_watermark_evicts_inactive_final_instead_of_503(
+        self, authed_client, spawn_record, monkeypatch
+    ):
+        """低于水位但存在非活跃旧 final 时，先驱逐旧 final 再准入（202 并完成），不直接 503。"""
+        monkeypatch.setattr(settings, "SPACE_CACHE_MIN_FREE_MB", 1)
+        space_cache.ensure_dir()
+        old_final = space_cache.final_path("1Z" + "z" * 11)
+        old_final.write_bytes(b"old-cached-space")
+        # 1st(ensure_started)=10MB, 2nd(start 准入)=1MB-1, 3rd(驱逐后)=1MB+4096, 后续写入=10MB
+        free_seq = [10 * 1024**2, 1024**2 - 1, 1024**2 + 4096, 10 * 1024**2]
+        idx = {"n": 0}
+
+        def next_free():
+            val = free_seq[min(idx["n"], len(free_seq) - 1)]
+            idx["n"] += 1
+            return val
+
+        monkeypatch.setattr(space_cache, "_disk_free_bytes", next_free)
+        _patch_provider(monkeypatch, [_meta()])
+        _patch_playlist(monkeypatch, PLAYLIST_TEXT, [SEG_1])
+        _patch_segment_chunks(monkeypatch, {SEG_1: [b"seg"]})
+
+        first = authed_client.get(f"/api/stream/twitter_space/{SPACE_ID}")
+        assert first.status_code == 202
+        assert not old_final.exists()
+        resp = _poll_until_terminal(authed_client)
+        assert resp.status_code == 200
+        assert space_cache.final_path(SPACE_ID).exists()
 
     def test_502_body_hides_internal_paths(self, authed_client, monkeypatch):
         """任务失败异常 str 含绝对路径（如 ENOSPC）：502 detail 只留 basename（F4）。"""
