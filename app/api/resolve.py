@@ -355,6 +355,8 @@ async def resolve_url(
         raise HTTPException(status_code=400, detail=str(e))
     except VideoResolverError as e:
         logger.error(f"Video resolution failed: {e}")
+        if getattr(e, "last_provider", None):
+            log_data["provider"] = e.last_provider
         log_data["error_msg"] = str(e)[:500]
         return ResolveResponse(success=False, error=str(e))
     except Exception as e:

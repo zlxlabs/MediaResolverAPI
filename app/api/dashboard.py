@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from .deps import verify_api_key
 from ..core.config import settings
-from ..core.database import get_db
+from ..core.database import ProviderAttempt, get_db
 from ..models.usage_log import UsageLog
 from ..models.video_cache import VideoCache
 from ..services.cache import CacheService
@@ -182,22 +182,51 @@ def stats_recent(
 
 @router.get("/stats/provider-health", response_model=list[ProviderHealth])
 def provider_health(db: Session = Depends(get_db)):
-    """Get provider health status based on recent usage data."""
+    """Get provider health status based on provider attempts (fallback: UsageLog)."""
     try:
-        # Look at last 1 hour of non-cache-hit requests
         cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+        cutoff_naive = cutoff.replace(tzinfo=None)
 
-        providers = ["tikhub", "cobalt"]
+        has_attempts = db.query(ProviderAttempt).count() > 0
+
+        attempt_providers = {
+            row[0]
+            for row in db.query(ProviderAttempt.provider)
+            .filter(ProviderAttempt.created_at >= cutoff_naive)
+            .distinct()
+            .all()
+        }
+        usage_providers = {
+            row[0]
+            for row in db.query(UsageLog.provider)
+            .filter(UsageLog.created_at >= cutoff, UsageLog.provider.isnot(None))
+            .distinct()
+            .all()
+        }
+        providers = sorted(
+            {"tikhub", "cobalt", "justoneapi", "ytdlp"} | attempt_providers | usage_providers
+        )
         results = []
 
         for provider_name in providers:
-            base = db.query(UsageLog).filter(
-                UsageLog.created_at >= cutoff,
-                UsageLog.provider == provider_name,
-                UsageLog.cache_hit == False,
-            )
-            total = base.count()
-            success = base.filter(UsageLog.success == True).count()
+            if has_attempts:
+                total = db.query(ProviderAttempt).filter(
+                    ProviderAttempt.created_at >= cutoff_naive,
+                    ProviderAttempt.provider == provider_name,
+                ).count()
+                success = db.query(ProviderAttempt).filter(
+                    ProviderAttempt.created_at >= cutoff_naive,
+                    ProviderAttempt.provider == provider_name,
+                    ProviderAttempt.success == True,
+                ).count()
+            else:
+                base = db.query(UsageLog).filter(
+                    UsageLog.created_at >= cutoff,
+                    UsageLog.provider == provider_name,
+                    UsageLog.cache_hit == False,
+                )
+                total = base.count()
+                success = base.filter(UsageLog.success == True).count()
             avg_dur = (
                 db.query(sa_func.avg(UsageLog.duration_ms))
                 .filter(

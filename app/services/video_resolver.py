@@ -5,7 +5,11 @@
 """
 
 from typing import List, Dict, Optional, Tuple
+
+import anyio
 from loguru import logger
+
+from ..core import database
 
 from .providers import (
     BaseProvider,
@@ -27,7 +31,32 @@ from ..core.config import settings
 
 class VideoResolverError(Exception):
     """视频解析错误"""
-    pass
+
+    def __init__(self, message, *, last_provider: Optional[str] = None):
+        super().__init__(message)
+        self.last_provider = last_provider
+
+
+def record_provider_attempt(provider: str, success: bool) -> None:
+    """经短事务记录一次 provider 尝试；写入失败仅告警不逃逸（fail-open）。"""
+    db = None
+    try:
+        db = database.SessionLocal()
+        db.add(database.ProviderAttempt(provider=provider, success=success))
+        db.commit()
+    except Exception as e:
+        logger.warning("PROVIDER-ATTEMPT-WRITE-FAILED provider={} success={} error={}", provider, success, e)
+        if db is not None:
+            try:
+                db.rollback()
+            except Exception:
+                pass
+    finally:
+        if db is not None:
+            try:
+                db.close()
+            except Exception as e:
+                logger.warning("PROVIDER-ATTEMPT-WRITE-FAILED provider={} success={} error={}", provider, success, e)
 
 
 AUDIO_COBALT_PLATFORMS = frozenset(
@@ -279,6 +308,8 @@ class VideoResolver:
                     "error": None
                 })
 
+                await anyio.to_thread.run_sync(record_provider_attempt, provider_name, True)
+
                 # 记录完整的解析日志（用于分析和优化）
                 logger.debug(f"Resolution log: {resolution_log}")
 
@@ -296,9 +327,11 @@ class VideoResolver:
                     "success": False,
                     "error": f"terminal: {str(e)}",
                 })
+                await anyio.to_thread.run_sync(record_provider_attempt, provider_name, False)
                 raise VideoResolverError(
                     f"Video unavailable (terminal) for platform '{platform}', "
-                    f"video_id '{video_id}': {str(e)}"
+                    f"video_id '{video_id}': {str(e)}",
+                    last_provider=provider_name,
                 )
 
             except (VideoNotFoundError, ProviderError) as e:
@@ -316,6 +349,7 @@ class VideoResolver:
                     "error": str(e)
                 })
 
+                await anyio.to_thread.run_sync(record_provider_attempt, provider_name, False)
                 continue  # 尝试下一个提供者
 
             except Exception as e:
@@ -334,6 +368,7 @@ class VideoResolver:
                     "error": f"Unexpected error: {str(e)}"
                 })
 
+                await anyio.to_thread.run_sync(record_provider_attempt, provider_name, False)
                 continue
 
         # All providers failed
@@ -351,9 +386,11 @@ class VideoResolver:
             resolution_log=resolution_log
         )
 
+        failed_attempts = [a for a in resolution_log["attempts"] if not a["success"]]
         raise VideoResolverError(
             f"All providers failed for platform '{platform}', video_id '{video_id}'. "
-            f"Errors: [{error_details}]"
+            f"Errors: [{error_details}]",
+            last_provider=failed_attempts[-1]["provider"] if failed_attempts else None,
         )
 
     def _adapt_data(

@@ -5,9 +5,10 @@
 from contextlib import contextmanager
 import sqlite3
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import Boolean, Column, DateTime, Integer, String, create_engine, event
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.sql import func
 
 from .config import settings
 
@@ -47,6 +48,19 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 # 数据库模型基类
 Base = declarative_base()
+
+
+class ProviderAttempt(Base):
+    """单次 provider 尝试记录（每源每次尝试一行）。"""
+
+    __tablename__ = "provider_attempts"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    provider = Column(String(50), index=True, nullable=False)
+    success = Column(Boolean, nullable=False)
+    created_at = Column(
+        DateTime, index=True, nullable=False, server_default=func.now()
+    )
 
 
 def get_db():
