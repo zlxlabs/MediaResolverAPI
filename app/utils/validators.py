@@ -44,6 +44,10 @@ def extract_domain(url: str) -> Optional[str]:
         return None
 
 
+_CHINESE_CHAR_PATTERN = re.compile(r"[\u4e00-\u9fff]")
+_NON_CHINESE_CJK_PATTERN = re.compile(r"[\u3040-\u309f\u30a0-\u30ff\uac00-\ud7af]")
+
+
 def is_chinese_text(text: str) -> bool:
     """
     检测文本是否主要包含中文字符
@@ -57,13 +61,16 @@ def is_chinese_text(text: str) -> bool:
     if not text:
         return False
 
-    # 中文字符的Unicode范围
-    chinese_pattern = re.compile(r'[\u4e00-\u9fff]')
-    chinese_chars = len(chinese_pattern.findall(text))
     total_chars = len(text.strip())
-
     if total_chars == 0:
         return False
+
+    # 含明显日语平假名/片假名或韩文谚文时直接判非中文，避免带汉字的日韩简介漏翻
+    non_chinese_cjk_chars = len(_NON_CHINESE_CJK_PATTERN.findall(text))
+    if non_chinese_cjk_chars >= 2 or (non_chinese_cjk_chars / total_chars) >= 0.1:
+        return False
+
+    chinese_chars = len(_CHINESE_CHAR_PATTERN.findall(text))
 
     # 如果中文字符占比超过30%，认为是中文文本
     return (chinese_chars / total_chars) > 0.3

@@ -1,7 +1,10 @@
 """OpenAI-compatible translation service with honest failure handling."""
 
+import asyncio
+from contextvars import ContextVar
 from dataclasses import dataclass
 from enum import Enum
+import hashlib
 import time
 from typing import Any, Optional
 
@@ -48,8 +51,18 @@ def report_translation_unavailable(models: list[str], error_code: str) -> None:
         logger.warning("翻译不可用告警上报失败: {}", type(exc).__name__)
 
 
+_REQUEST_TIMEOUT_VAR: ContextVar[Optional[float]] = ContextVar(
+    "translation_request_timeout", default=None
+)
+_DETERMINISTIC_SKIP_FINISH_REASONS = frozenset({"length", "content_filter"})
+
+
 class TranslationService:
     """OpenAI-compatible translation service."""
+
+    _NEGATIVE_CACHE_MAX_SIZE = 1024
+    _TOTAL_TIMEOUT_SECONDS = 10.0
+    _TRANSIENT_FAILURE_THRESHOLD = 3
 
     def __init__(self):
         self.api_key = settings.OPENAI_API_KEY
@@ -60,8 +73,12 @@ class TranslationService:
         self.circuit_cooldown_seconds = float(
             settings.TRANSLATION_CIRCUIT_COOLDOWN_SECONDS
         )
+        self.total_timeout_seconds = float(self._TOTAL_TIMEOUT_SECONDS)
+        self.negative_cache_ttl_seconds = float(settings.CACHE_TTL_HOURS) * 3600.0
         self._dead_models: dict[str, float] = {}
         self._circuit_opened_at: Optional[float] = None
+        self._consecutive_transient_failures: int = 0
+        self._negative_cache: dict[str, float] = {}
 
         if not self.enabled:
             logger.warning("翻译服务未启用或缺少API密钥")
@@ -107,11 +124,25 @@ class TranslationService:
             logger.warning("翻译熔断开启，跳过上游请求")
             return TranslationResult(TranslationStatus.failed, None)
 
+        if self._is_negatively_cached(text):
+            logger.debug("命中翻译截断/审核负缓存，跳过上游请求")
+            return TranslationResult(TranslationStatus.failed, None)
+
         attempted_models: list[str] = []
         last_error_code = "unknown"
+        deadline = time.monotonic() + self.total_timeout_seconds
         for model in self.models:
             if self._model_in_cooldown(model):
                 continue
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                last_error_code = "timeout"
+                logger.error("翻译总超时预算耗尽，停止尝试模型: model={}", model)
+                self._record_transient_failure(
+                    attempted_models or [model], last_error_code
+                )
+                break
 
             attempted_models.append(model)
             request_data = {
@@ -123,24 +154,47 @@ class TranslationService:
                     },
                     {"role": "user", "content": self._build_translation_prompt(text)},
                 ],
-                "max_tokens": 500,
+                "max_tokens": self._max_tokens(text),
                 "temperature": 0.3,
             }
 
+            token = _REQUEST_TIMEOUT_VAR.set(remaining)
             try:
-                response = await self._request(request_data)
+                response = await asyncio.wait_for(
+                    self._request(request_data), timeout=remaining
+                )
+            except (TimeoutError, httpx.TimeoutException, httpx.TransportError) as exc:
+                last_error_code = type(exc).__name__
+                logger.error(
+                    "翻译请求瞬态异常: model={}, error={}", model, last_error_code
+                )
+                self._record_transient_failure(attempted_models, last_error_code)
+                break
             except Exception as exc:
                 last_error_code = type(exc).__name__
                 logger.error("翻译请求异常: model={}, error={}", model, last_error_code)
                 continue
+            finally:
+                _REQUEST_TIMEOUT_VAR.reset(token)
 
             if response.status_code == 200:
-                translated_text = self._translated_text(response)
+                translated_text, finish_reason = self._parse_translation_response(
+                    response
+                )
                 if translated_text:
+                    self._consecutive_transient_failures = 0
                     logger.info("翻译成功: model={}", model)
                     return TranslationResult(
                         TranslationStatus.ok, translated_text, model
                     )
+                if finish_reason in _DETERMINISTIC_SKIP_FINISH_REASONS:
+                    self._record_negative_cache(text)
+                    logger.warning(
+                        "翻译因输入侧确定性原因终止，记入负缓存并停止重试: model={}, finish_reason={}",
+                        model,
+                        finish_reason,
+                    )
+                    break
                 last_error_code = "empty_translation"
                 logger.warning("翻译未返回可用译文: model={}", model)
                 continue
@@ -156,13 +210,62 @@ class TranslationService:
                 self._dead_models[model] = (
                     time.monotonic() + self.circuit_cooldown_seconds
                 )
+                continue
+            if response.status_code in (401, 403):
+                self._open_circuit(attempted_models, last_error_code)
+                break
+            if response.status_code == 429 or response.status_code >= 500:
+                self._record_transient_failure(attempted_models, last_error_code)
+                break
+            break
 
         if self._all_models_dead():
             self._open_circuit(attempted_models or self.models, last_error_code)
         return TranslationResult(TranslationStatus.failed, None)
 
+    @staticmethod
+    def _max_tokens(text: str) -> int:
+        return min(4096, max(1024, len(text) * 2))
+
+    @staticmethod
+    def _negative_cache_key(text: str) -> str:
+        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    def _is_negatively_cached(self, text: str) -> bool:
+        key = self._negative_cache_key(text)
+        expires_at = self._negative_cache.get(key)
+        if expires_at is None:
+            return False
+        if time.monotonic() >= expires_at:
+            del self._negative_cache[key]
+            return False
+        return True
+
+    def _record_negative_cache(self, text: str) -> None:
+        now = time.monotonic()
+        key = self._negative_cache_key(text)
+        self._negative_cache.pop(key, None)
+        if len(self._negative_cache) >= self._NEGATIVE_CACHE_MAX_SIZE:
+            expired = [k for k, exp in self._negative_cache.items() if now >= exp]
+            for k in expired:
+                del self._negative_cache[k]
+            while (
+                self._negative_cache
+                and len(self._negative_cache) >= self._NEGATIVE_CACHE_MAX_SIZE
+            ):
+                del self._negative_cache[next(iter(self._negative_cache))]
+        self._negative_cache[key] = now + self.negative_cache_ttl_seconds
+
+    def _record_transient_failure(self, models: list[str], error_code: str) -> None:
+        self._consecutive_transient_failures += 1
+        if self._consecutive_transient_failures >= self._TRANSIENT_FAILURE_THRESHOLD:
+            self._open_circuit(models or self.models, error_code)
+
     async def _request(self, request_data: dict[str, Any]) -> httpx.Response:
-        async with httpx.AsyncClient(timeout=30.0) as client:
+        timeout = _REQUEST_TIMEOUT_VAR.get()
+        if timeout is None:
+            timeout = self.total_timeout_seconds
+        async with httpx.AsyncClient(timeout=timeout) as client:
             return await client.post(
                 f"{self.api_base}/chat/completions",
                 headers={
@@ -197,18 +300,25 @@ class TranslationService:
         self._open_circuit(self.models, error_code)
 
     @staticmethod
-    def _translated_text(response: httpx.Response) -> Optional[str]:
+    def _parse_translation_response(
+        response: httpx.Response,
+    ) -> tuple[Optional[str], Optional[str]]:
         try:
             choice = response.json()["choices"][0]
             if not isinstance(choice, dict):
-                return None
-            if choice.get("finish_reason") != "stop":
-                logger.error("TRANSLATION-TRUNCATED: 翻译响应的 finish_reason 不是 stop")
-                return None
+                return None, None
+            finish_reason = choice.get("finish_reason")
+            if finish_reason != "stop":
+                logger.error(
+                    "TRANSLATION-TRUNCATED: 翻译响应的 finish_reason 不是 stop (finish_reason={})",
+                    finish_reason,
+                )
+                return None, finish_reason if isinstance(finish_reason, str) else None
             value = choice["message"]["content"]
         except (KeyError, IndexError, TypeError, ValueError):
-            return None
-        return value.strip() if isinstance(value, str) else None
+            return None, None
+        translated = value.strip() if isinstance(value, str) else None
+        return (translated or None), "stop"
 
     @staticmethod
     def _error_details(
