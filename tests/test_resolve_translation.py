@@ -258,6 +258,14 @@ def test_truncated_translation_is_not_cached_and_can_be_retried(
     assert second.json()["success"] is True
     assert second.json()["data"]["translation_status"] == "failed"
     assert second.json()["data"]["translated_description"] is None
+    db.expire_all()
+    assert (
+        db.query(VideoCache)
+        .filter_by(platform="tiktok", video_id=info.video_id)
+        .one()
+        .translated_desc
+        is None
+    )
     assert len(requests) == 1
 
     # 负缓存 TTL 过期后：可重新向翻译上游请求并回填完整译文

@@ -561,3 +561,74 @@ async def test_total_wall_clock_budget_bounds_slow_upstream_and_fallback(monkeyp
     assert fallback_result.model == "model-b"
     assert len(fallback_timeouts) == 2
     assert fallback_timeouts[1] < fallback_timeouts[0] <= 0.2
+
+
+async def test_negative_cache_handles_unpaired_surrogate_and_keeps_translated_text_compat(
+    monkeypatch,
+):
+    """含孤立代理项的异常文本不会触发 UnicodeEncodeError，并兼容 _translated_text 静态方法。"""
+    _configure_translation(monkeypatch, fallbacks="")
+    truncated_response = httpx.Response(
+        200,
+        json={"choices": [{"finish_reason": "length", "message": {"content": "截断"}}]},
+    )
+    ok_response = httpx.Response(
+        200,
+        json={"choices": [{"finish_reason": "stop", "message": {"content": " 兼容译文 "}}]},
+    )
+    assert TranslationService._translated_text(truncated_response) is None
+    assert TranslationService._translated_text(ok_response) == "兼容译文"
+
+    client = _ModelClient({"model-a": truncated_response})
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client)
+
+    service = TranslationService()
+    surrogate_text = "Broken description \ud800 end"
+    first = await service.translate_to_chinese(surrogate_text)
+    second = await service.translate_to_chinese(surrogate_text)
+
+    assert first.status == "failed"
+    assert first.text is None
+    assert second.status == "failed"
+    assert second.text is None
+    assert client.models == ["model-a"]
+
+
+async def test_non_transient_http_400_falls_back_while_500_breaks(monkeypatch):
+    """单模型 400 允许回退备用模型，而网关 500 立即中止不试备用模型。"""
+    _configure_translation(monkeypatch)
+    client_400 = _ModelClient(
+        {
+            "model-a": _ModelResponse(
+                400, {"error": {"code": "invalid_request_error"}}
+            ),
+            "model-b": _ModelResponse(
+                200,
+                {"choices": [{"finish_reason": "stop", "message": {"content": "备用译文"}}]},
+            ),
+        }
+    )
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_400)
+    service = TranslationService()
+    res_400 = await service.translate_to_chinese("An English description")
+    assert res_400.status == "ok"
+    assert res_400.text == "备用译文"
+    assert res_400.model == "model-b"
+    assert client_400.models == ["model-a", "model-b"]
+    assert service._consecutive_transient_failures == 0
+    assert service.circuit_open is False
+
+    client_500 = _ModelClient(
+        {
+            "model-a": _ModelResponse(500, {"error": {"message": "server error"}}),
+            "model-b": _ModelResponse(
+                200,
+                {"choices": [{"finish_reason": "stop", "message": {"content": "不应调用"}}]},
+            ),
+        }
+    )
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_500)
+    res_500 = await service.translate_to_chinese("Another English description")
+    assert res_500.status == "failed"
+    assert client_500.models == ["model-a"]
+    assert service._consecutive_transient_failures == 1

@@ -217,7 +217,6 @@ class TranslationService:
             if response.status_code == 429 or response.status_code >= 500:
                 self._record_transient_failure(attempted_models, last_error_code)
                 break
-            break
 
         if self._all_models_dead():
             self._open_circuit(attempted_models or self.models, last_error_code)
@@ -229,7 +228,9 @@ class TranslationService:
 
     @staticmethod
     def _negative_cache_key(text: str) -> str:
-        return hashlib.sha256(text.encode("utf-8")).hexdigest()
+        return hashlib.sha256(
+            text.encode("utf-8", errors="surrogatepass")
+        ).hexdigest()
 
     def _is_negatively_cached(self, text: str) -> bool:
         key = self._negative_cache_key(text)
@@ -298,6 +299,10 @@ class TranslationService:
     def open_circuit(self, error_code: str) -> None:
         """因启动探测异常打开翻译熔断。"""
         self._open_circuit(self.models, error_code)
+
+    @staticmethod
+    def _translated_text(response: httpx.Response) -> Optional[str]:
+        return TranslationService._parse_translation_response(response)[0]
 
     @staticmethod
     def _parse_translation_response(
