@@ -249,21 +249,21 @@ def normalize_title_and_description(
       空标题与旧缓存粗截断签名从 ``description`` 重新派生；单行不超宽的
       原生标题原样保留；多行/超宽的全文标题则从自身派生短标题。
     - ``has_native_title=False``（TikTok / Twitter / 微信视频号 / 抖音 / IG /
-      快手等无原生标题、把文案副本塞进 ``title`` 的平台）：``title`` 非空也
-      一律从 ``description`` 统一派生（剥尾部实体）；``description`` 为空时
-      先把完整 ``title`` 保底赋给 ``description`` 再派生。原生标题平台
+      快手等无原生标题、把文案副本塞进 ``title`` 的平台）：仅当 ``title``
+      与 ``description`` 完全相同时才从 ``description`` 统一派生（剥尾部
+      实体）；与 ``description`` 不同的独立标题（视频号独立标题、Cobalt
+      文件名标题、IG 空文案兜底标题）绝不丢弃、绝不覆盖。原生标题平台
       （YouTube / 小红书 / X Space）传 True，单行短标题绝不误伤。
     """
     title = title or ""
     description = description or ""
     max_width = max(1, int(max_width))
 
-    # description 保底：整段文案只在 title 里时零文本丢失。无原生标题平台
-    # 的 title 本就是文案副本，description 为空时无条件保底。
+    # description 保底：整段文案只在 title 里时零文本丢失。仅多行/超宽才
+    # 保底——单行短兜底标题（如 "Instagram Video - abc"）不污染空 description。
     if not description.strip() and title.strip():
         if (
-            not has_native_title
-            or "\n" in _normalize_line_breaks(title).strip()
+            "\n" in _normalize_line_breaks(title).strip()
             or _display_width(title) > max_width
         ):
             description = title
@@ -279,9 +279,11 @@ def normalize_title_and_description(
     ):
         return _derive_short_title(description, max_width), description
 
-    # 无原生标题平台的文案副本（单行短文案也一样）：统一从 description 派生，
-    # 剥尾部 #话题/@某人/URL；纯话题/URL/按键帽等无实质内容时返回 ""。
-    if not has_native_title:
+    # 无原生标题平台的文案副本（title 与 description 完全相同）：统一从
+    # description 派生，剥尾部 #话题/@某人/URL；纯话题/URL/按键帽等无
+    # 实质内容时返回 ""。与 description 不同的独立标题不走此分支，落到
+    # 下方原生保留/自身派生分支，绝不丢弃也不被 description 覆盖。
+    if not has_native_title and title.strip() == description.strip():
         return _derive_short_title(description, max_width), description
 
     # 原生单行短标题：原样保留（包括与 description 相同、含句中/尾部 #tag 的情况）。

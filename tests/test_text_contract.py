@@ -52,7 +52,9 @@ def _width(text: str) -> int:
     return width
 
 
-def _info(title: str, description: str, platform: str = "wechat_channels") -> VideoInfo:
+def _info(
+    title: str, description: str, platform: str = "wechat_channels", provider: str = "tikhub"
+) -> VideoInfo:
     return VideoInfo(
         video_id="v1",
         platform=platform,
@@ -63,7 +65,7 @@ def _info(title: str, description: str, platform: str = "wechat_channels") -> Vi
         video_url="http://x.mp4",
         width=1080,
         height=1920,
-        provider="tikhub",
+        provider=provider,
     )
 
 
@@ -267,6 +269,9 @@ def test_build_response_preserves_native_short_title():
         ("twitter", "hello world https://t.co/abc", "hello world https://t.co/abc", "hello world"),
         ("wechat_channels", "短文案 #话题", "短文案 #话题", "短文案"),
         ("douyin", "抖音短文案 @张三", "抖音短文案 @张三", "抖音短文案"),
+        # 无原生标题平台但 title 与 description 不同（独立标题）：原样保留不派生覆盖
+        ("wechat_channels", "视频号独立标题", "另一段详细文案 #话题", "视频号独立标题"),
+        ("instagram", "Instagram Video - abc", "", "Instagram Video - abc"),
         # 纯话题/纯链接文案副本：无实质内容返回 ""
         ("tiktok", "#只有话题", "#只有话题", ""),
         ("twitter", "https://example.com/video", "https://example.com/video", ""),
@@ -283,16 +288,59 @@ def test_build_response_platform_native_flag(platform, title, description, expec
 
 
 def test_no_native_title_empty_description_falls_back_then_derives():
-    # description 为空：先保底完整 title 落 description，再派生（零文本丢失）。
+    # description 为空且 title 多行：先保底完整 title 落 description，再派生（零文本丢失）。
+    multiline = "短文案首行 #话题\n第二行正文"
     out_title, out_description = normalize_title_and_description(
-        "短文案 #话题", "", has_native_title=False
+        multiline, "", has_native_title=False
     )
-    assert out_description == "短文案 #话题"
-    assert out_title == "短文案"
+    assert out_description == multiline
+    assert out_title == "短文案首行"
     # 对照：原生平台单行短标题 + 空 description 不保底、原样保留。
     out_title2, out_description2 = normalize_title_and_description("短文案 #话题", "")
     assert out_title2 == "短文案 #话题"
     assert out_description2 == ""
+
+
+def test_instagram_fallback_title_does_not_pollute_empty_description():
+    # IG 空文案兜底单行短标题：不因 has_native_title=False 被塞进空 description。
+    out_title, out_description = normalize_title_and_description(
+        "Instagram Video - abc", "", has_native_title=False
+    )
+    assert (out_title, out_description) == ("Instagram Video - abc", "")
+    # 经 _build_response（instagram 非原生标题平台）同样不污染。
+    resp = _build_response(_info("Instagram Video - abc", "", platform="instagram"))
+    assert resp.title == "Instagram Video - abc"
+    assert resp.description == ""
+
+
+def test_wechat_distinct_title_not_discarded_when_no_native_title():
+    # 视频号独立标题 != description（文案副本不成立）：绝不丢弃、不用 description 覆盖。
+    out_title, out_description = normalize_title_and_description(
+        "视频号独立标题", "另一段详细文案 #话题", has_native_title=False
+    )
+    assert out_title == "视频号独立标题"
+    assert out_description == "另一段详细文案 #话题"
+    # 多行/超宽独立标题：从 title 自身派生（而非 description）。
+    long_title = "独立标题首行 #话题\n独立标题次行内容"
+    out_title2, out_description2 = normalize_title_and_description(
+        long_title, "另一段详细文案 #话题", has_native_title=False
+    )
+    assert out_title2 == "独立标题首行"
+    assert out_description2 == "另一段详细文案 #话题"
+
+
+def test_cobalt_filename_title_not_replaced_by_placeholder_description():
+    # Cobalt：title 为文件名派生标题，description 为通用占位语——保留文件名标题。
+    placeholder = (
+        "This video was downloaded via Cobalt downloader.\n"
+        "Original URL: https://www.tiktok.com/@author/video/123\n\n"
+        "Note: Detailed information is not available from Cobalt API."
+    )
+    resp = _build_response(
+        _info("my_favorite_clip", placeholder, platform="tiktok", provider="cobalt")
+    )
+    assert resp.title == "my_favorite_clip"
+    assert resp.description == placeholder
 
 
 def test_keycap_width_two_and_pure_keycap_no_substance():
