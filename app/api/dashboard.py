@@ -11,6 +11,7 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from loguru import logger
+from sqlalchemy import case
 from sqlalchemy import func as sa_func
 from sqlalchemy.orm import Session
 
@@ -20,6 +21,7 @@ from ..core.database import ProviderAttempt, get_db
 from ..models.usage_log import UsageLog
 from ..models.video_cache import VideoCache
 from ..services.cache import CacheService
+from ..services.video_resolver import get_unpersisted_attempt_counts
 
 router = APIRouter(
     prefix="/dashboard",
@@ -203,30 +205,41 @@ def provider_health(db: Session = Depends(get_db)):
             .distinct()
             .all()
         }
+        unpersisted = get_unpersisted_attempt_counts(cutoff_naive)
         providers = sorted(
-            {"tikhub", "cobalt", "justoneapi", "ytdlp"} | attempt_providers | usage_providers
+            {"tikhub", "cobalt", "justoneapi", "ytdlp"}
+            | attempt_providers | usage_providers | set(unpersisted)
         )
+
+        # 单条聚合查询取原子快照，避免并发写入时分子 > 分母（成功率 > 100%）。
+        if has_attempts:
+            attempt_rows = db.query(
+                ProviderAttempt.provider,
+                sa_func.count(ProviderAttempt.id),
+                sa_func.sum(case((ProviderAttempt.success == True, 1), else_=0)),
+            ).filter(ProviderAttempt.created_at >= cutoff_naive).group_by(ProviderAttempt.provider).all()
+            stats_map = {p: (int(t or 0), int(s or 0)) for p, t, s in attempt_rows}
+        else:
+            usage_rows = db.query(
+                UsageLog.provider,
+                sa_func.count(UsageLog.id),
+                sa_func.sum(case((UsageLog.success == True, 1), else_=0)),
+            ).filter(
+                UsageLog.created_at >= cutoff,
+                UsageLog.cache_hit == False,
+                UsageLog.provider.isnot(None),
+            ).group_by(UsageLog.provider).all()
+            stats_map = {p: (int(t or 0), int(s or 0)) for p, t, s in usage_rows}
+
+        if unpersisted:
+            for provider, (buf_total, buf_success) in unpersisted.items():
+                total, success = stats_map.get(provider, (0, 0))
+                stats_map[provider] = (total + buf_total, success + buf_success)
+
         results = []
 
         for provider_name in providers:
-            if has_attempts:
-                total = db.query(ProviderAttempt).filter(
-                    ProviderAttempt.created_at >= cutoff_naive,
-                    ProviderAttempt.provider == provider_name,
-                ).count()
-                success = db.query(ProviderAttempt).filter(
-                    ProviderAttempt.created_at >= cutoff_naive,
-                    ProviderAttempt.provider == provider_name,
-                    ProviderAttempt.success == True,
-                ).count()
-            else:
-                base = db.query(UsageLog).filter(
-                    UsageLog.created_at >= cutoff,
-                    UsageLog.provider == provider_name,
-                    UsageLog.cache_hit == False,
-                )
-                total = base.count()
-                success = base.filter(UsageLog.success == True).count()
+            total, success = stats_map.get(provider_name, (0, 0))
             avg_dur = (
                 db.query(sa_func.avg(UsageLog.duration_ms))
                 .filter(

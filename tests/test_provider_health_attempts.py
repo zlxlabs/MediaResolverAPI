@@ -16,8 +16,18 @@ from app.services.providers.base import DouyinTerminalError, ProviderError
 from app.services.video_resolver import (
     VideoResolver,
     VideoResolverError,
+    get_unpersisted_attempt_counts,
     record_provider_attempt,
+    reset_unpersisted_attempts,
 )
+
+
+@pytest.fixture(autouse=True)
+def _clean_unpersisted_buffer():
+    """每个用例前后清空写失败缓冲，防止用例间串扰。"""
+    reset_unpersisted_attempts()
+    yield
+    reset_unpersisted_attempts()
 
 TIKTOK_URL = "https://www.tiktok.com/@user/video/1234567890"
 
@@ -272,3 +282,39 @@ def test_record_provider_attempt_fails_open(monkeypatch):
 
     logged = output.getvalue()
     assert logged.count("PROVIDER-ATTEMPT-WRITE-FAILED") >= 3
+
+
+def test_write_failure_reflected_in_provider_health(authed_client, db, monkeypatch):
+    """写库失败时该次失败仍进入 provider-health，不能把故障源误报为 healthy。"""
+    monkeypatch.setattr(
+        database, "SessionLocal",
+        lambda: FakeSession(commit_exc=RuntimeError("db down")),
+    )
+    record_provider_attempt("tikhub", False)  # fail-open，不逃逸
+    assert db.query(ProviderAttempt).count() == 0  # 确实未落盘（走的是缓冲）
+
+    counts = get_unpersisted_attempt_counts(datetime.utcnow() - timedelta(hours=1))
+    assert counts == {"tikhub": (1, 0)}
+
+    health = authed_client.get("/api/dashboard/stats/provider-health").json()
+    tikhub = next(p for p in health if p["provider"] == "tikhub")
+    assert tikhub["total_calls"] == 1
+    assert tikhub["successful_calls"] == 0
+    assert tikhub["status"] == "down"
+
+
+def test_buffered_attempt_persisted_on_next_success(db, monkeypatch):
+    """下次写库成功时缓冲条目同事务落盘并清空缓冲。"""
+    real_session_local = database.SessionLocal
+    monkeypatch.setattr(
+        database, "SessionLocal",
+        lambda: FakeSession(commit_exc=RuntimeError("db down")),
+    )
+    record_provider_attempt("tikhub", False)
+    assert get_unpersisted_attempt_counts(datetime.utcnow() - timedelta(hours=1)) == {"tikhub": (1, 0)}
+
+    monkeypatch.setattr(database, "SessionLocal", real_session_local)
+    record_provider_attempt("cobalt", True)
+
+    assert attempt_rows(db) == [("cobalt", True), ("tikhub", False)]
+    assert get_unpersisted_attempt_counts(datetime.utcnow() - timedelta(hours=1)) == {}

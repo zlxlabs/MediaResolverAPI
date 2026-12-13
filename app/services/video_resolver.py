@@ -4,7 +4,10 @@
 管理多个数据源提供者的降级策略，实现责任链模式
 """
 
-from typing import List, Dict, Optional, Tuple
+from collections import deque
+from datetime import datetime
+from threading import Lock
+from typing import Deque, List, Dict, Optional, Tuple
 
 import anyio
 from loguru import logger
@@ -37,15 +40,54 @@ class VideoResolverError(Exception):
         self.last_provider = last_provider
 
 
+# 写失败时暂存未落盘条目 (created_at_utc_naive, provider, success)，下次写成功时顺带同事务落盘。
+_unpersisted_attempts: Deque[Tuple[datetime, str, bool]] = deque(maxlen=1000)
+_unpersisted_lock = Lock()
+
+
+def get_unpersisted_attempt_counts(cutoff_naive: datetime) -> Dict[str, Tuple[int, int]]:
+    """返回缓冲中 created_at >= cutoff_naive 的 (total, successful)；顺带清理过期条目。"""
+    with _unpersisted_lock:
+        while _unpersisted_attempts and _unpersisted_attempts[0][0] < cutoff_naive:
+            _unpersisted_attempts.popleft()
+        counts: Dict[str, Tuple[int, int]] = {}
+        for created_at, provider, success in _unpersisted_attempts:
+            if created_at < cutoff_naive:
+                continue
+            total, successful = counts.get(provider, (0, 0))
+            counts[provider] = (total + 1, successful + (1 if success else 0))
+        return counts
+
+
+def reset_unpersisted_attempts() -> None:
+    """清空未落盘缓冲（主要供测试清理）。"""
+    with _unpersisted_lock:
+        _unpersisted_attempts.clear()
+
+
 def record_provider_attempt(provider: str, success: bool) -> None:
-    """经短事务记录一次 provider 尝试；写入失败仅告警不逃逸（fail-open）。"""
+    """经短事务记录一次 provider 尝试；写入失败仅告警不逃逸（fail-open），失败条目暂存缓冲等待下次顺带落盘。"""
+    with _unpersisted_lock:
+        pending = list(_unpersisted_attempts)
+        _unpersisted_attempts.clear()
     db = None
     try:
         db = database.SessionLocal()
+        for created_at, pending_provider, pending_success in pending:
+            db.add(
+                database.ProviderAttempt(
+                    provider=pending_provider,
+                    success=pending_success,
+                    created_at=created_at,
+                )
+            )
         db.add(database.ProviderAttempt(provider=provider, success=success))
         db.commit()
     except Exception as e:
         logger.warning("PROVIDER-ATTEMPT-WRITE-FAILED provider={} success={} error={}", provider, success, e)
+        with _unpersisted_lock:
+            for item in reversed(pending + [(datetime.utcnow(), provider, success)]):
+                _unpersisted_attempts.appendleft(item)
         if db is not None:
             try:
                 db.rollback()
