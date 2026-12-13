@@ -199,6 +199,26 @@ def test_adapter_kuaishou_fails_without_stream_manifest():
     assert JustOneApiAdapter().adapt(fixture, "kuaishou", "3x") is None
 
 
+def test_adapter_twitter_portrait_quality_uses_short_side():
+    """#101：JOA 竖屏 720x1280 推文解析出的顶层与变体 quality 均为短边 720p。"""
+    info = JustOneApiAdapter().adapt(
+        load("twitter_post"), "twitter", "1700000000000000000"
+    )
+    assert info is not None
+    assert info.width == 720 and info.height == 1280
+    assert info.quality == "720p"
+    assert [v["quality"] for v in info.variants] == ["720p", "720p"]
+
+
+def test_adapter_instagram_v1_missing_view_count_is_none():
+    """#101：JOA Instagram v1 夹具缺少播放量字段时 view_count 为 None 而非 0。"""
+    info = JustOneApiAdapter().adapt(
+        load("instagram_post"), "instagram", "C0abcdefghIj"
+    )
+    assert info is not None
+    assert info.view_count is None
+
+
 def test_adapter_kuaishou_maps_snake_case_author_without_overwriting_camel():
     """#97：_align_kuaishou 补齐蛇形作者字段且不覆盖已有驼峰键，TikHub 夹具不变。"""
     adapter = JustOneApiAdapter()

@@ -72,6 +72,8 @@ class InstagramService(BasePlatformService):
 
             view_count = self._parse_count(self._safe_get(data, "video_view_count"))
             play_count = self._parse_count(self._safe_get(data, "video_play_count"))
+            counts = [c for c in (view_count, play_count) if c is not None]
+            resolved_view_count = max(counts) if counts else None
 
             # 时间信息
             taken_at_timestamp = self._safe_get(data, "taken_at_timestamp")
@@ -97,7 +99,7 @@ class InstagramService(BasePlatformService):
                 width=width,
                 height=height,
                 quality="",  # Instagram API does not provide quality info
-                view_count=max(view_count or 0, play_count or 0),  # 取较大值；字段缺失时按 0（避免 max(None,None) 崩溃）
+                view_count=resolved_view_count,
                 like_count=like_count,
                 comment_count=0,  # Not directly available in v1 API
                 share_count=0,

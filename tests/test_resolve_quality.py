@@ -408,12 +408,15 @@ def test_api_twitter_variants_survive_cache_round_trip(
 
 def test_douyin_fixture_quality_cap_selects_available_lower_stream():
     raw = _load_platform("douyin", "app_v3")
+    expected_h264_url = raw["data"]["aweme_detail"]["video"]["play_addr_h264"]["url_list"][0]
     default_info = DouyinService("key", "base")._parse_response(raw)
     capped_info = DouyinService("key", "base")._parse_response(raw, quality="540p")
 
     assert default_info is not None
     assert capped_info is not None
-    assert default_info.quality == "adapt_lowest_720_1"
+    assert default_info.video_url == expected_h264_url
+    assert default_info.quality == "h264_original"
+    assert default_info.quality != "adapt_lowest_720_1"
     assert capped_info.quality == "adapt_540_1"
     assert capped_info.width == 576
     assert capped_info.height == 1024

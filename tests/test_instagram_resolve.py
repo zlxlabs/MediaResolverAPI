@@ -50,3 +50,28 @@ def test_instagram_chain_uses_v2_not_dead_endpoint():
     assert ("v2", "/api/v1/instagram/v2/fetch_post_info", "code_or_url") in chain
     assert not any("web_app/fetch_post_media_by_url" in p for p in paths)
     assert "v1_by_url" in names  # 多级降级：v2 之外还有 v1 兜底
+
+
+def test_parse_v1_missing_view_counts_returns_none_and_picks_max(service):
+    """#101：v1 解析在播放量字段均缺失时返回 None；任一存在时取较大值。"""
+    missing = load("v1_by_url_video")
+    missing["data"].pop("video_view_count")
+    missing["data"].pop("video_play_count")
+    missing_info = service._parse_response(missing)
+    assert missing_info is not None
+    assert missing_info.view_count is None
+
+    only_view = load("v1_by_url_video")
+    only_view["data"].pop("video_play_count")
+    assert service._parse_response(only_view).view_count == 1000
+
+    only_play = load("v1_by_url_video")
+    only_play["data"].pop("video_view_count")
+    assert service._parse_response(only_play).view_count == 1200
+
+    assert service._parse_response(load("v1_by_url_video")).view_count == 1200
+
+    zero_view = load("v1_by_url_video")
+    zero_view["data"]["video_view_count"] = 0
+    zero_view["data"].pop("video_play_count")
+    assert service._parse_response(zero_view).view_count == 0
