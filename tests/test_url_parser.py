@@ -4,6 +4,7 @@ Tests for URL parser — platform identification and video ID extraction.
 
 import pytest
 from app.services.url_parser import URLParser
+from app.utils.validators import extract_domain
 
 
 @pytest.fixture
@@ -199,6 +200,89 @@ class TestWechatChannelsIdentification:
         platform, vid = parser.parse_url(url)
         assert platform is None
         assert vid is None
+
+    def test_mp_weixin_sph_and_example_sph_are_not_wechat_channels(self, parser):
+        """#94：公众号域名的 /sph/ 与域外 /sph/ 均不得识别为视频号。"""
+        for url in (
+            "https://mp.weixin.qq.com/sph/CODE",
+            "https://example.com/sph/CODE",
+        ):
+            assert parser.identify_platform(url) is None
+            assert parser.parse_url(url) == (None, None)
+
+    def test_normalize_wechat_channels_url_and_extract_sph_code(self):
+        """#94：统一提取与规范化规则覆盖常见变体并拒绝非法域名/短码。"""
+        from app.services.url_parser import (
+            extract_wechat_channels_sph_code,
+            normalize_wechat_channels_url,
+        )
+
+        canonical = "https://weixin.qq.com/sph/AOzokRxWHz"
+        for raw_url in (
+            "https://www.weixin.qq.com/sph/AOzokRxWHz",
+            "https://weixin.qq.com/sph/AOzokRxWHz/",
+            "https://weixin.qq.com/sph/AOzokRxWHz?foo=1",
+            "http://weixin.qq.com/sph/AOzokRxWHz",
+            "https://weixin.qq.com:443/sph/AOzokRxWHz/extra?a=1",
+            "https://weixin.qq.com./sph/AOzokRxWHz",
+        ):
+            assert extract_wechat_channels_sph_code(raw_url) == "AOzokRxWHz"
+            assert normalize_wechat_channels_url(raw_url) == canonical
+
+        for bad_url in (
+            "https://example.com/sph/CODE",
+            "https://mp.weixin.qq.com/sph/CODE",
+            "https://weixin.qq.com/sph/a-b",
+            "https://weixin.qq.com/sph/",
+            "https://weixin.qq.com/s/xxxx",
+        ):
+            assert extract_wechat_channels_sph_code(bad_url) is None
+            assert normalize_wechat_channels_url(bad_url) is None
+
+
+class TestDomainNormalization:
+    """#71#3：extract_domain 与 parse_url 支持显式端口、userinfo 与末尾点域名。"""
+
+    def test_extract_domain_strips_port_userinfo_and_trailing_dot(self):
+        assert (
+            extract_domain("https://www.youtube.com:443/watch?v=abc")
+            == "www.youtube.com"
+        )
+        assert (
+            extract_domain("https://www.youtube.com./watch?v=abc")
+            == "www.youtube.com"
+        )
+        assert (
+            extract_domain("https://user:pass@www.youtube.com:443/watch?v=abc")
+            == "www.youtube.com"
+        )
+        assert extract_domain("not-a-url") is None
+
+    @pytest.mark.parametrize(
+        ("url", "expected"),
+        [
+            (
+                "https://www.youtube.com:443/watch?v=dQw4w9WgXcQ",
+                ("youtube", "dQw4w9WgXcQ"),
+            ),
+            (
+                "https://www.youtube.com./watch?v=dQw4w9WgXcQ",
+                ("youtube", "dQw4w9WgXcQ"),
+            ),
+            ("https://youtu.be:443/dQw4w9WgXcQ", ("youtube", "dQw4w9WgXcQ")),
+            ("https://youtu.be./dQw4w9WgXcQ", ("youtube", "dQw4w9WgXcQ")),
+            (
+                "https://www.youtube.com:443/shorts/abc123_-X",
+                ("youtube", "abc123_-X"),
+            ),
+            (
+                "https://x.com.:443/i/spaces/1AKEmvYqbrOKL",
+                ("twitter_space", "1AKEmvYqbrOKL"),
+            ),
+        ],
+    )
+    def test_parse_url_accepts_port_and_trailing_dot(self, parser, url, expected):
+        assert parser.parse_url(url) == expected
 
 
 # X Space：/i/spaces/<13位字母数字> 路径形态，与推文 /status/<数字> 双向互斥（design 不变式 6）

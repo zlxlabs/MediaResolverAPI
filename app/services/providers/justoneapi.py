@@ -18,12 +18,16 @@ Just One API 视频信息提供者（按次计费备源）
 （httpx 异常文本可能内嵌完整 URL，故只记异常类型名与 path）。
 """
 
-import re
 from typing import Dict, Tuple
 
 import httpx
 
 from ...core.config import settings
+from ..url_parser import (
+    WECHAT_CHANNELS_SHARE_URL_BASE as _WECHAT_CHANNELS_SHARE_URL_BASE,
+    WECHAT_CHANNELS_SPH_CODE_PATTERN,
+    extract_wechat_channels_sph_code,
+)
 from .base import BaseProvider, ProviderError, VideoNotFoundError
 
 
@@ -55,7 +59,7 @@ class JustOneApiProvider(BaseProvider):
     # basic-info 拿 objectId 再 download（stream 层允许这两枪）。
     WECHAT_CHANNELS_BASIC_INFO = "/api/weixin-channels/get-video-basic-info/v1"
     WECHAT_CHANNELS_DOWNLOAD = "/api/weixin-channels/get-video-download-url/v1"
-    WECHAT_CHANNELS_SHARE_URL_BASE = "https://weixin.qq.com/sph"
+    WECHAT_CHANNELS_SHARE_URL_BASE = _WECHAT_CHANNELS_SHARE_URL_BASE
 
     # 官方文档列出的不计费失败码；301 亦可重试，但单次调用内不叠打（一次即止）。
     NOT_BILLED_CODES = frozenset({100, 301, 302, 303, 400, 500, 600, 601, 602})
@@ -99,6 +103,12 @@ class JustOneApiProvider(BaseProvider):
             ProviderError: 上游服务错误 / 业务码非 0
         """
         platform = platform.lower()
+
+        if kwargs.get("download_mode") == "audio":
+            raise ProviderError(
+                f"JustOneAPI provider does not support download_mode='audio' "
+                f"(platform='{platform}')"
+            )
 
         if not self.supports_platform(platform):
             raise ProviderError(
@@ -186,17 +196,15 @@ class JustOneApiProvider(BaseProvider):
 
     def _normalize_share_url(self, video_id: str, original_url: str) -> str:
         """优先从分享链接提取 sph 短码，其次接受本身就是短码的 video_id。"""
-        match = re.search(
-            r"weixin\.qq\.com/sph/([A-Za-z0-9]{1,64})", original_url or ""
-        )
-        if match:
-            return f"{self.WECHAT_CHANNELS_SHARE_URL_BASE}/{match.group(1)}"
+        code = extract_wechat_channels_sph_code(original_url)
+        if code:
+            return f"{self.WECHAT_CHANNELS_SHARE_URL_BASE}/{code}"
         code = str(video_id or "").strip()
         # 纯数字 video_id 可能是 objectId（非 sph 短码）：不打 basic-info（约束：
         # 已有 objectId 时禁止 get-video-basic-info），让链按失败继续。
         if (
             code
-            and re.fullmatch(r"[A-Za-z0-9]{1,64}", code)
+            and WECHAT_CHANNELS_SPH_CODE_PATTERN.fullmatch(code)
             and not code.isdigit()
         ):
             return f"{self.WECHAT_CHANNELS_SHARE_URL_BASE}/{code}"

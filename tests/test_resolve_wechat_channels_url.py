@@ -7,6 +7,7 @@
 import json
 from pathlib import Path
 
+import pytest
 from fastapi.testclient import TestClient
 
 import app.api.resolve as resolve_mod
@@ -125,3 +126,68 @@ def test_other_platform_absolute_video_url_untouched(authed_client, monkeypatch)
     resp = _post("http://example.com:9000", {"url": DOUYIN_URL, "translate": False, "force_refresh": True})
     assert resp.status_code == 200 and resp.json()["success"]
     assert resp.json()["data"]["video_url"] == DOUYIN_CDN
+
+
+@pytest.mark.parametrize(
+    "raw_url",
+    [
+        f"https://www.weixin.qq.com/sph/{SPH_CODE}",
+        f"https://weixin.qq.com/sph/{SPH_CODE}/",
+        f"https://weixin.qq.com/sph/{SPH_CODE}?foo=1",
+        f"http://weixin.qq.com/sph/{SPH_CODE}",
+    ],
+)
+def test_non_canonical_wechat_urls_resolve_and_send_canonical_share_url(
+    authed_client, monkeypatch, raw_url
+):
+    """#94：四类非规范视频号链接在无 JOA token 时解析成功，且发给 TikHub 的 share_url 规范化。"""
+    assert settings.JUSTONEAPI_TOKEN == ""
+    captured: list[dict] = []
+
+    async def fake_call(self, name, path, params, per_timeout):
+        captured.append(dict(params))
+        payload = _load_detail()
+        # 模拟 TikHub 回显请求中的 share_url
+        payload["params"]["share_url"] = params["share_url"]
+        return payload
+
+    monkeypatch.setattr(TikHubProvider, "_call_endpoint", fake_call)
+    monkeypatch.setattr(resolve_mod, "_video_resolver", None)
+    try:
+        resp = authed_client.post(
+            "/api/resolve",
+            json={"url": raw_url, "translate": False, "force_refresh": True},
+        )
+        assert resp.status_code == 200
+        body = resp.json()
+        assert body["success"] is True, body
+        assert body["data"]["provider"] == "tikhub"
+        assert body["data"]["video_url"].endswith(f"/api/stream/wechat_channels/{SPH_CODE}")
+        assert captured == [{"share_url": SHARE_URL, "raw": False}]
+    finally:
+        resolve_mod._video_resolver = None
+
+
+def test_mp_weixin_sph_and_example_sph_return_400(authed_client, monkeypatch):
+    """#94：mp.weixin.qq.com/sph/CODE 与 example.com/sph/CODE 均非视频号，入口 400 且不调上游。"""
+    called = []
+
+    async def unexpected_call(self, name, path, params, per_timeout):
+        called.append(params)
+        raise AssertionError("invalid wechat_channels url must not hit TikHub")
+
+    monkeypatch.setattr(TikHubProvider, "_call_endpoint", unexpected_call)
+    monkeypatch.setattr(resolve_mod, "_video_resolver", None)
+    try:
+        for bad_url in (
+            "https://mp.weixin.qq.com/sph/CODE",
+            "https://example.com/sph/CODE",
+        ):
+            resp = authed_client.post(
+                "/api/resolve",
+                json={"url": bad_url, "translate": False, "force_refresh": True},
+            )
+            assert resp.status_code == 400
+        assert called == []
+    finally:
+        resolve_mod._video_resolver = None

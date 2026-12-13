@@ -40,6 +40,10 @@ from ..platforms.instagram import InstagramService
 from ..platforms.youtube import YouTubeService
 from ..platforms.wechat_channels import WechatChannelsService
 from ..platforms.twitter import TwitterService
+from ..url_parser import (
+    WECHAT_CHANNELS_SHARE_URL_BASE as _WECHAT_CHANNELS_SHARE_URL_BASE,
+    normalize_wechat_channels_url,
+)
 
 
 class TikHubProvider(BaseProvider):
@@ -154,7 +158,7 @@ class TikHubProvider(BaseProvider):
     WECHAT_CHANNELS_TOTAL_BUDGET = 30.0
     WECHAT_CHANNELS_MAX_ATTEMPTS_PER_ENDPOINT = 3
     WECHAT_CHANNELS_RETRY_BACKOFF = 0.3
-    WECHAT_CHANNELS_SHARE_URL_BASE = "https://weixin.qq.com/sph"
+    WECHAT_CHANNELS_SHARE_URL_BASE = _WECHAT_CHANNELS_SHARE_URL_BASE
 
     # X/Twitter 单端点；有 Cobalt 兜底，因此分类器不出终态。
     TWITTER_CHAIN: List[Tuple[str, str, str]] = [
@@ -826,16 +830,21 @@ class TikHubProvider(BaseProvider):
         微信视频号单端点链（薄封装，骨架见 _run_chain）。
 
         POST /api/v1/wechat_channels/v2/fetch_video_detail；
-        video_id 非空传 object_id，否则传 share_url=original_url；始终 raw: false。
+        video_id 非空传 object_id，否则传规范化 share_url；始终 raw: false。
         """
         chain = list(self.WECHAT_CHANNELS_CHAIN)
+        share_url = "" if video_id else normalize_wechat_channels_url(original_url)
+        if not video_id and not share_url:
+            raise VideoNotFoundError(
+                "tikhub wechat_channels requires an object_id or valid sph share_url"
+            )
 
         def build_params(_endpoint: Tuple) -> Dict:
             params: Dict[str, object] = {"raw": False}
             if video_id:
                 params["object_id"] = video_id
             else:
-                params["share_url"] = original_url
+                params["share_url"] = share_url
             return params
 
         return await self._run_chain(
@@ -846,7 +855,7 @@ class TikHubProvider(BaseProvider):
             terminal_exc=TerminalError,  # 占位：classify 永不返回 terminal
             total_budget=self.WECHAT_CHANNELS_TOTAL_BUDGET,
             per_timeout=self.WECHAT_CHANNELS_PER_ENDPOINT_TIMEOUT,
-            target=video_id or original_url,
+            target=video_id or share_url,
             label="WechatChannels",
             max_attempts_per_endpoint=self.WECHAT_CHANNELS_MAX_ATTEMPTS_PER_ENDPOINT,
             retry_backoff=self.WECHAT_CHANNELS_RETRY_BACKOFF,

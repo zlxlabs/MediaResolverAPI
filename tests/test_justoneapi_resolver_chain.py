@@ -19,11 +19,14 @@ import asyncio
 import json
 from pathlib import Path
 
+import httpx
 import pytest
 
 import app.api.resolve as resolve_mod
 from app.core.config import settings
+from app.models.video_cache import VideoCache
 from app.services.adapters.justoneapi_adapter import JustOneApiAdapter
+from app.services.platforms.kuaishou import KuaishouService
 from app.services.providers.base import ProviderError
 from app.services.providers.cobalt import CobaltProvider
 from app.services.providers.justoneapi import JustOneApiProvider
@@ -196,6 +199,69 @@ def test_adapter_kuaishou_fails_without_stream_manifest():
     assert JustOneApiAdapter().adapt(fixture, "kuaishou", "3x") is None
 
 
+def test_adapter_kuaishou_maps_snake_case_author_without_overwriting_camel():
+    """#97：_align_kuaishou 补齐蛇形作者字段且不覆盖已有驼峰键，TikHub 夹具不变。"""
+    adapter = JustOneApiAdapter()
+    info = adapter.adapt(load("kuaishou_video"), "kuaishou", "3xfdpkqyzabcdef")
+    assert info is not None
+    assert info.author_name == "快手示例作者"
+    assert info.video_url == "https://cdn.example.test/kuaishou/video.mp4"
+
+    with_uid = load("kuaishou_video")
+    with_uid["data"]["photos"][0]["user_id"] = 1537860739
+    info_uid = adapter.adapt(with_uid, "kuaishou", "3xfdpkqyzabcdef")
+    assert info_uid is not None
+    assert info_uid.author_id == "1537860739"
+
+    both = load("kuaishou_video")
+    both["data"]["photos"][0].update(
+        {"userName": "已有驼峰作者", "userId": "999", "user_id": 111}
+    )
+    info_camel = adapter.adapt(both, "kuaishou", "3xfdpkqyzabcdef")
+    assert info_camel is not None
+    assert info_camel.author_name == "已有驼峰作者"
+    assert info_camel.author_id == "999"
+
+    tikhub_fixture = json.loads(
+        (FIXTURES.parent / "kuaishou" / "web_v2_video.json").read_text(encoding="utf-8")
+    )
+    tikhub_info = KuaishouService("k", "b")._parse_response(tikhub_fixture)
+    assert tikhub_info is not None
+    assert tikhub_info.author_name == "测试用户"
+    assert tikhub_info.author_id == "3x78tdkxcz6zkk2"
+
+
+def test_adapter_wechat_channels_normalizes_and_rejects_mp_weixin():
+    """#94：JOA 适配器复用统一 sph 提取规则，规范化变体并拒绝 mp.weixin.qq.com。"""
+    adapter = JustOneApiAdapter()
+    info = adapter.adapt(
+        load("wechat_basic_info"),
+        "wechat_channels",
+        "",
+        original_url="https://www.weixin.qq.com/sph/AOzokRxWHz/?foo=1",
+    )
+    assert info is not None
+    assert info.video_url == "/api/stream/wechat_channels/AOzokRxWHz"
+    assert (
+        adapter.adapt(
+            load("wechat_basic_info"),
+            "wechat_channels",
+            "",
+            original_url="https://mp.weixin.qq.com/sph/AOzokRxWHz",
+        )
+        is None
+    )
+    assert (
+        adapter.adapt(
+            load("wechat_basic_info"),
+            "wechat_channels",
+            "",
+            original_url="https://weixin.qq.com/sph/a-b",
+        )
+        is None
+    )
+
+
 # ----------------------------- E2E：POST /api/resolve（约束 4/5） -----------------------------
 
 @pytest.fixture()
@@ -292,5 +358,81 @@ def test_all_sources_down_returns_failure(authed_client, monkeypatch, justoneapi
         body = resp.json()
         assert body["success"] is False
         assert "justoneapi" in body["error"]
+    finally:
+        resolve_mod._video_resolver = None
+
+
+def test_youtube_audio_skips_justoneapi_http_and_video_still_falls_back(
+    authed_client, db, monkeypatch, justoneapi_token
+):
+    """#93：YouTube audio 在前两源失败时零 JOA HTTP 调用且不写缓存；video 模式仍调用一次。"""
+    joa_http_calls: list[dict] = []
+
+    async def tikhub_down(self, name, path, params, per_timeout):
+        raise ProviderError("stub: tikhub down")
+
+    async def cobalt_down(self, *args, **kwargs):
+        raise ProviderError("stub: cobalt down")
+
+    class _FakeHttpClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def get(self, url, params=None, **kwargs):
+            joa_http_calls.append({"url": url, "params": dict(params or {})})
+            return httpx.Response(
+                200,
+                content=json.dumps(load("youtube_video")).encode("utf-8"),
+                headers={"content-type": "application/json"},
+                request=httpx.Request("GET", url),
+            )
+
+    monkeypatch.setattr(TikHubProvider, "_call_endpoint", tikhub_down)
+    monkeypatch.setattr(CobaltProvider, "fetch_video_info", cobalt_down)
+    monkeypatch.setattr(httpx, "AsyncClient", _FakeHttpClient)
+    monkeypatch.setattr(resolve_mod, "_video_resolver", None)
+    yt_url = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+    try:
+        audio_resp = authed_client.post(
+            "/api/resolve",
+            json={
+                "url": yt_url,
+                "translate": False,
+                "force_refresh": True,
+                "download_mode": "audio",
+            },
+        )
+        assert audio_resp.status_code == 200
+        audio_body = audio_resp.json()
+        assert audio_body["success"] is False
+        assert "Failed to adapt" not in audio_body["error"]
+        assert "justoneapi" not in audio_body["error"]
+        assert joa_http_calls == []
+        assert (
+            db.query(VideoCache).filter(VideoCache.video_id == "dQw4w9WgXcQ").all()
+            == []
+        )
+
+        video_resp = authed_client.post(
+            "/api/resolve",
+            json={
+                "url": yt_url,
+                "translate": False,
+                "force_refresh": True,
+                "download_mode": "video",
+            },
+        )
+        assert video_resp.status_code == 200
+        video_body = video_resp.json()
+        assert video_body["success"] is True, video_body
+        assert video_body["data"]["provider"] == "justoneapi"
+        assert len(joa_http_calls) == 1
+        assert "/api/youtube/get-video-detail/v1" in joa_http_calls[0]["url"]
     finally:
         resolve_mod._video_resolver = None

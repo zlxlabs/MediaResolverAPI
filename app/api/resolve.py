@@ -15,7 +15,7 @@ from loguru import logger
 from ..core.config import settings
 from .deps import verify_api_key
 from ..core.database import session_scope
-from ..services.url_parser import url_parser
+from ..services.url_parser import normalize_wechat_channels_url, url_parser
 from ..services.video_resolver import VideoResolver, VideoResolverError
 from ..services.providers.base import AudioNotAvailableError
 from ..services.cache import CacheService
@@ -219,6 +219,11 @@ async def resolve_url(
                     status_code=400,
                     detail=f"Unsupported URL or could not extract video ID: {original_url}",
                 )
+
+        if platform == "wechat_channels":
+            normalized_url = normalize_wechat_channels_url(original_url)
+            if normalized_url:
+                original_url = normalized_url
 
         log_data["platform"] = platform
         log_data["video_id"] = video_id
