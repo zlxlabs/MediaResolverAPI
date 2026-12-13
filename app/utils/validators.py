@@ -36,7 +36,10 @@ def extract_domain(url: str) -> Optional[str]:
     """
     try:
         parsed = urlparse(url)
-        return parsed.netloc.lower()
+        hostname = parsed.hostname
+        if not hostname:
+            return None
+        return hostname.rstrip(".").lower() or None
     except Exception:
         return None
 

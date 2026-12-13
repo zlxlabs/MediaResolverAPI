@@ -283,6 +283,49 @@ async def test_download_media_uses_sph_share_url(monkeypatch):
 
 @pytest.mark.parametrize(
     "share_url",
+    [
+        f"https://www.weixin.qq.com/sph/{SPH_CODE}",
+        f"https://weixin.qq.com/sph/{SPH_CODE}/",
+        f"https://weixin.qq.com/sph/{SPH_CODE}?foo=1",
+        f"http://weixin.qq.com/sph/{SPH_CODE}",
+    ],
+)
+def test_parse_response_accepts_non_canonical_share_url_variants(share_url):
+    """#94：WechatChannelsService._parse_response 复用统一 sph 提取规则。"""
+    payload = load("detail")
+    payload["params"]["share_url"] = share_url
+    info = WechatChannelsService("k", "b")._parse_response(payload)
+    assert info is not None
+    assert info.video_url == f"/api/stream/wechat_channels/{SPH_CODE}"
+
+
+@pytest.mark.parametrize(
+    "raw_url",
+    [
+        f"https://www.weixin.qq.com/sph/{SPH_CODE}",
+        f"https://weixin.qq.com/sph/{SPH_CODE}/",
+        f"https://weixin.qq.com/sph/{SPH_CODE}?foo=1",
+        f"http://weixin.qq.com/sph/{SPH_CODE}",
+    ],
+)
+async def test_build_params_normalizes_share_url_variants(monkeypatch, raw_url):
+    """#94：TikHub 发送前将视频号分享链接规范为 https://weixin.qq.com/sph/<code>。"""
+    provider = TikHubProvider()
+    seen = {}
+
+    async def capture(self, name, path, params, per_timeout):
+        seen[name] = params
+        return load("empty")
+
+    monkeypatch.setattr(TikHubProvider, "_call_endpoint", capture)
+    with pytest.raises(VideoNotFoundError):
+        await provider.fetch_video_info("wechat_channels", "", raw_url)
+
+    assert seen["fetch_video_detail"] == {"share_url": SHARE_URL, "raw": False}
+
+
+@pytest.mark.parametrize(
+    "share_url",
     [None, "https://example.com/sph/AOzokRxWHz", "https://weixin.qq.com/sph/a-b"],
 )
 def test_parse_response_rejects_missing_or_invalid_sph_share_url(share_url):

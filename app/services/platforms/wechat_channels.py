@@ -13,6 +13,7 @@ from typing import Any, Dict, Optional
 
 from loguru import logger
 
+from ..url_parser import extract_wechat_channels_sph_code
 from .base import BasePlatformService, VideoInfo
 
 
@@ -29,10 +30,6 @@ _REDACT_KEYS = frozenset({
     "cache_url",
     "debug_info",
 })
-
-_SPH_SHARE_URL_PATTERN = re.compile(
-    r"^https://weixin\.qq\.com/sph/(?P<code>[A-Za-z0-9]{1,64})$"
-)
 
 
 def _redact_raw_data(payload: Any) -> Any:
@@ -117,15 +114,10 @@ class WechatChannelsService(BasePlatformService):
 
             params = response_data.get("params")
             share_url = params.get("share_url") if isinstance(params, dict) else None
-            share_match = (
-                _SPH_SHARE_URL_PATTERN.fullmatch(share_url)
-                if isinstance(share_url, str)
-                else None
-            )
-            if share_match is None:
+            sph_code = extract_wechat_channels_sph_code(share_url)
+            if sph_code is None:
                 logger.error("微信视频号响应缺少有效 sph share_url")
                 return None
-            sph_code = share_match.group("code")
 
             object_id = node.get("id")
             if object_id is None or object_id == "":

@@ -14,8 +14,9 @@ from app.models.video_cache import VideoCache, ensure_video_cache_schema
 from app.services.cache import CacheService
 from app.services.platforms.base import VideoInfo
 from app.services.platforms.youtube import YouTubeService
+from app.services.providers.base import ProviderError
 from app.services.providers.cobalt import CobaltProvider
-from app.services.video_resolver import VideoResolver
+from app.services.video_resolver import VideoResolver, VideoResolverError
 
 
 FIXTURES = Path(__file__).parent / "fixtures" / "audio"
@@ -96,6 +97,35 @@ def test_youtube_audio_without_audio_track_falls_back_to_cobalt(monkeypatch):
     assert info.video_url.endswith("audio-track.m4a")
     assert calls["tikhub"][0]["download_mode"] == "audio"
     assert calls["cobalt"][0]["download_mode"] == "audio"
+
+
+def test_youtube_audio_excludes_justoneapi_when_token_configured(
+    monkeypatch, justoneapi_token
+):
+    """#93：配置 JOA token 时，YouTube audio 链在执行前剔除 justoneapi。"""
+    resolver = VideoResolver()
+    joa_calls = []
+
+    async def fail_provider(*args, **kwargs):
+        raise ProviderError("upstream down")
+
+    async def unexpected_joa(*args, **kwargs):
+        joa_calls.append(kwargs)
+        raise AssertionError("justoneapi must not be called for download_mode=audio")
+
+    monkeypatch.setattr(resolver.tikhub_provider, "fetch_video_info", fail_provider)
+    monkeypatch.setattr(resolver.cobalt_provider, "fetch_video_info", fail_provider)
+    monkeypatch.setattr(resolver.justoneapi_provider, "fetch_video_info", unexpected_joa)
+
+    with pytest.raises(VideoResolverError) as exc_info:
+        __import__("asyncio").run(
+            resolver.resolve(
+                "youtube", "dQw4w9WgXcQ", YOUTUBE_URL, download_mode="audio"
+            )
+        )
+    assert joa_calls == []
+    assert "justoneapi" not in str(exc_info.value)
+    assert "Failed to adapt" not in str(exc_info.value)
 
 
 @pytest.mark.asyncio

@@ -11,6 +11,38 @@ from loguru import logger
 from ..utils.validators import is_valid_url, extract_domain
 
 
+WECHAT_CHANNELS_SHARE_URL_BASE = "https://weixin.qq.com/sph"
+WECHAT_CHANNELS_SPH_CODE_PATTERN = re.compile(r"[A-Za-z0-9]{1,64}")
+_WECHAT_CHANNELS_HOSTS = frozenset({"weixin.qq.com", "www.weixin.qq.com"})
+_WECHAT_CHANNELS_SPH_PATH_PATTERN = re.compile(
+    rf"^/sph/({WECHAT_CHANNELS_SPH_CODE_PATTERN.pattern})(?:/|$)"
+)
+
+
+def extract_wechat_channels_sph_code(url: str) -> Optional[str]:
+    """从微信视频号分享链接提取 /sph/ 后的第一段合法短码。
+
+    仅接受 weixin.qq.com 与 www.weixin.qq.com，排除 mp.weixin.qq.com 等公众号域名
+    及非 /sph/<合法短码> 路径。
+    """
+    if not isinstance(url, str) or not url:
+        return None
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https"):
+        return None
+    host = (parsed.hostname or "").rstrip(".").lower()
+    if host not in _WECHAT_CHANNELS_HOSTS:
+        return None
+    match = _WECHAT_CHANNELS_SPH_PATH_PATTERN.match(parsed.path or "")
+    return match.group(1) if match else None
+
+
+def normalize_wechat_channels_url(url: str) -> Optional[str]:
+    """将微信视频号分享链接规范化为 https://weixin.qq.com/sph/{code}。"""
+    code = extract_wechat_channels_sph_code(url)
+    return f"{WECHAT_CHANNELS_SHARE_URL_BASE}/{code}" if code else None
+
+
 class URLParser:
     """
     URL解析器类
@@ -131,13 +163,8 @@ class URLParser:
 
     @staticmethod
     def _is_wechat_channels_url(url: str) -> bool:
-        """weixin.qq.com（含子域）且路径前缀为 /sph/ 才是视频号。"""
-        parsed = urlparse(url)
-        host = (parsed.hostname or "").lower()
-        if host != "weixin.qq.com" and not host.endswith(".weixin.qq.com"):
-            return False
-        path = parsed.path or ""
-        return path == "/sph" or path.startswith("/sph/")
+        """weixin.qq.com（含 www. 子域）且路径为 /sph/<合法短码> 才是视频号。"""
+        return extract_wechat_channels_sph_code(url) is not None
 
     # Space ID 恒为 13 位字母数字（design 不变式 6），尾段 /peek 或斜杠不参与匹配。
     _SPACE_PATH_PATTERN = re.compile(r"^/i/spaces/([0-9A-Za-z]{13})(?:/|$)")
@@ -145,14 +172,15 @@ class URLParser:
     @classmethod
     def _extract_space_id(cls, url: str) -> Optional[str]:
         """提取 X Space ID；仅 x.com/twitter.com（含子域）的 /i/spaces/ 路径形态。"""
-        host = (urlparse(url).hostname or "").lower()
+        parsed = urlparse(url)
+        host = (parsed.hostname or "").rstrip(".").lower()
         if (
             host != "x.com"
             and host != "twitter.com"
             and not host.endswith((".x.com", ".twitter.com"))
         ):
             return None
-        match = cls._SPACE_PATH_PATTERN.match(urlparse(url).path or "")
+        match = cls._SPACE_PATH_PATTERN.match(parsed.path or "")
         return match.group(1) if match else None
 
     def is_short_url(self, url: str) -> bool:
@@ -258,15 +286,16 @@ class URLParser:
     def _extract_youtube_id(self, url: str) -> Optional[str]:
         """提取YouTube视频ID"""
         parsed = urlparse(url)
+        host = (parsed.hostname or "").rstrip(".").lower()
 
         # youtu.be短链接
-        if parsed.netloc in ['youtu.be']:
+        if host == 'youtu.be':
             video_id = parsed.path.lstrip('/')
             if video_id:
                 return video_id
 
         # youtube.com长链接
-        if parsed.netloc in ['youtube.com', 'www.youtube.com', 'm.youtube.com']:
+        if host in ('youtube.com', 'www.youtube.com', 'm.youtube.com'):
             # watch?v=参数格式
             if 'v=' in parsed.query:
                 query_params = parse_qs(parsed.query)

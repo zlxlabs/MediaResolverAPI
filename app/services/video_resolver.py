@@ -36,6 +36,7 @@ AUDIO_COBALT_PLATFORMS = frozenset(
 AUDIO_UNAVAILABLE_PLATFORMS = frozenset(
     {"douyin", "kuaishou", "xiaohongshu", "wechat_channels"}
 )
+AUDIO_UNSUPPORTED_PROVIDERS = frozenset({"justoneapi"})
 
 
 class VideoResolver:
@@ -196,6 +197,13 @@ class VideoResolver:
             providers = [self.cobalt_provider]
         else:
             providers = self.provider_chains.get(platform, [])
+
+        if download_mode == "audio":
+            providers = [
+                provider
+                for provider in providers
+                if provider.provider_name not in AUDIO_UNSUPPORTED_PROVIDERS
+            ]
 
         if not providers:
             raise VideoResolverError(f"No provider available for platform: {platform}")

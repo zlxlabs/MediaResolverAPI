@@ -306,6 +306,49 @@ def test_wechat_object_id_only_never_hits_basic_info(justoneapi_token, stub_http
     assert calls == []
 
 
+def test_audio_mode_raises_without_httpx_call(justoneapi_token, stub_http):
+    """#93：download_mode=audio 在 fetch_video_info 入口拦截，零 httpx 调用。"""
+    calls, install = stub_http
+    install((lambda u, p: True, _response({"code": 0, "data": {"ok": True}})))
+    provider = JustOneApiProvider()
+
+    with pytest.raises(ProviderError, match="audio"):
+        asyncio.run(
+            provider.fetch_video_info(
+                platform="youtube",
+                video_id="dQw4w9WgXcQ",
+                original_url="https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+                download_mode="audio",
+            )
+        )
+    assert calls == []
+
+
+@pytest.mark.parametrize(
+    "bad_url",
+    [
+        f"https://mp.weixin.qq.com/sph/{SPH_CODE}",
+        f"https://evilweixin.qq.com/sph/{SPH_CODE}",
+        "https://weixin.qq.com/sph/a-b",
+    ],
+)
+def test_wechat_rejects_mp_weixin_and_invalid_sph_urls(
+    justoneapi_token, stub_http, bad_url
+):
+    """#94：JOA 复用统一 sph 提取规则，拒绝公众号域名、形近域名及非法短码。"""
+    calls, install = stub_http
+    install(*_wechat_responses(basic_info=True, download=False))
+    provider = JustOneApiProvider()
+
+    with pytest.raises(VideoNotFoundError):
+        asyncio.run(
+            provider.fetch_video_info(
+                platform="wechat_channels", video_id="", original_url=bad_url
+            )
+        )
+    assert calls == []
+
+
 # ----------------------------- 业务码语义 -----------------------------
 
 

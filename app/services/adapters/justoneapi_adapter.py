@@ -6,11 +6,15 @@ Just One API 响应适配器
 改写成 manifest，不改 TikHub 快手链）。
 """
 
-import re
 from typing import Any, Callable, Dict, Optional
 
 from loguru import logger
 
+from ..url_parser import (
+    WECHAT_CHANNELS_SHARE_URL_BASE,
+    WECHAT_CHANNELS_SPH_CODE_PATTERN,
+    extract_wechat_channels_sph_code,
+)
 from ..platforms.base import VideoInfo
 from ..platforms.douyin import DouyinService
 from ..platforms.tiktok import TikTokService
@@ -41,8 +45,6 @@ class JustOneApiAdapter:
         "wechat_channels": WechatChannelsService,
         "twitter": TwitterService,
     }
-
-    _SPH_PATTERN = re.compile(r"weixin\.qq\.com/sph/([A-Za-z0-9]{1,64})")
 
     def adapt(
         self,
@@ -125,7 +127,8 @@ class JustOneApiAdapter:
 
     def _align_kuaishou(self, data: Dict, **_) -> Optional[Dict]:
         """只在 JOA 侧把 photos[0].streamManifest 改写成 manifest（camelCase
-        adaptationSet schema），KuaishouService 不为 JOA 改一行。"""
+        adaptationSet schema），并补齐蛇形作者字段到驼峰键；KuaishouService
+        不为 JOA 改一行。"""
         photos = data.get("photos")
         if not isinstance(photos, list) or not photos:
             return None
@@ -137,6 +140,12 @@ class JustOneApiAdapter:
             return None
         # 改写：去掉原 streamManifest 键，避免同一内容双键并存。
         rest = {k: v for k, v in photo.items() if k != "streamManifest"}
+        for snake_key, camel_key in (
+            ("user_name", "userName"),
+            ("user_id", "userId"),
+        ):
+            if rest.get(camel_key) is None and snake_key in rest:
+                rest[camel_key] = rest[snake_key]
         return {"data": {"photo": {**rest, "manifest": manifest}}}
 
     def _align_xiaohongshu(self, data: Dict, **_) -> Optional[Dict]:
@@ -251,7 +260,7 @@ class JustOneApiAdapter:
         # TikHub 原始信封里 params.share_url 在顶层（非 data 节点内），
         # WechatChannelsService._parse_response 按顶层读取。
         return {
-            "params": {"share_url": f"https://weixin.qq.com/sph/{code}"},
+            "params": {"share_url": f"{WECHAT_CHANNELS_SHARE_URL_BASE}/{code}"},
             "data": node,
         }
 
@@ -259,14 +268,14 @@ class JustOneApiAdapter:
 
     @classmethod
     def _sph_code(cls, video_id: str, original_url: str) -> str:
-        match = cls._SPH_PATTERN.search(original_url or "")
-        if match:
-            return match.group(1)
+        code = extract_wechat_channels_sph_code(original_url)
+        if code:
+            return code
         code = str(video_id or "").strip()
         # 纯数字 video_id 可能是 objectId，不当 sph 短码拼流端点。
         if (
             code
-            and re.fullmatch(r"[A-Za-z0-9]{1,64}", code)
+            and WECHAT_CHANNELS_SPH_CODE_PATTERN.fullmatch(code)
             and not code.isdigit()
         ):
             return code
