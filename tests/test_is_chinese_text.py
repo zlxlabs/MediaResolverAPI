@@ -18,6 +18,8 @@ def test_japanese_and_korean_with_kanji_are_not_chinese():
     assert is_chinese_text("新作動画です") is False
     assert is_chinese_text("東京の夜") is False
     assert is_chinese_text("東京タワー動画ニュース") is False
+    assert is_chinese_text("ラーメン東京案内") is False
+    assert is_chinese_text("東京キー局特別番組情報") is False
     assert is_chinese_text("東京ﾆｭｰｽ動画") is False
     assert is_chinese_text("新作動画ﾃﾞｽ") is False
     assert is_chinese_text("서울 旅行 記録 입니다") is False

@@ -45,9 +45,9 @@ def extract_domain(url: str) -> Optional[str]:
 
 
 _CHINESE_CHAR_PATTERN = re.compile(r"[\u4e00-\u9fff]")
-# 平假名(\u3040-\u3096，U+3040 为未分配码位，排除 U+3097-U+309F)、全角片假名(\u30a1-\u30fa，排除中点 U+30FB 与 U+30A0 等标点)、半角片假名(\uff66-\uff9f)、韩文谚文(\uac00-\ud7af)
+# 平假名(\u3040-\u3096，U+3040 为未分配码位，排除 U+3097-U+309F)、全角片假名与长音符(\u30a1-\u30fa\u30fc，排除中点 U+30FB 与 U+30A0 等标点)、半角片假名(\uff66-\uff9f)、韩文谚文(\uac00-\ud7af)
 _NON_CHINESE_CJK_PATTERN = re.compile(
-    r"[\u3040-\u3096\u30a1-\u30fa\uff66-\uff9f\uac00-\ud7af]"
+    r"[\u3040-\u3096\u30a1-\u30fa\u30fc\uff66-\uff9f\uac00-\ud7af]"
 )
 
 
