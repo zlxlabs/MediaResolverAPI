@@ -56,12 +56,14 @@ def _validate_public_base_url(value) -> str:
         ip = ipaddress.ip_address(hostname)
     except ValueError:
         ip = None
+    trailing_dot = False
     if ip is not None:
         host_part = f"[{hostname}]" if ip.version == 6 else hostname
     else:
         dns_host = hostname
         if len(dns_host) > 1 and dns_host.endswith(".") and not dns_host.endswith(".."):
             dns_host = dns_host[:-1]
+            trailing_dot = True
         if len(dns_host) > 253:
             raise ValueError("PUBLIC_BASE_URL host is too long")
         labels = dns_host.split(".")
@@ -72,7 +74,7 @@ def _validate_public_base_url(value) -> str:
                 raise ValueError("PUBLIC_BASE_URL host label must not start or end with '-'")
         if labels[-1].isdigit():
             raise ValueError("PUBLIC_BASE_URL host must not be all-numeric / have a numeric TLD")
-        host_part = dns_host
+        host_part = dns_host + ("." if trailing_dot else "")
     # 从原始 netloc 拆出 host 与可选 raw_port（IPv6 取 ']' 之后），不直接比对规范化端口字符串，
     # 以免误拒带前导零的有效端口（如 :08080）；空端口在此拒绝。
     netloc = parsed.netloc
@@ -107,7 +109,8 @@ def _validate_public_base_url(value) -> str:
         and not raw_host_norm.endswith("..")
     ):
         raw_host_norm = raw_host_norm[:-1]
-    if raw_host_norm != host_part.lower():
+    compare_host = host_part[:-1] if trailing_dot else host_part
+    if raw_host_norm != compare_host.lower():
         raise ValueError("PUBLIC_BASE_URL authority is malformed")
     port_part = f":{port}" if port is not None else ""
     return f"{scheme}://{host_part}{port_part}"

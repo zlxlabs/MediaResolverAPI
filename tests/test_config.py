@@ -86,7 +86,7 @@ def test_public_base_url_rejects_illegal_authority(bad_value):
         ("http://127.0.0.1:8080/", "http://127.0.0.1:8080"),
         ("HTTPS://Media.Example.Org/", "https://media.example.org"),
         ("http://localhost:8000/", "http://localhost:8000"),
-        ("https://example.com./", "https://example.com"),
+        ("https://example.com./", "https://example.com."),
         ("http://1-2:8000/", "http://1-2:8000"),
         ("http://media.1-2/", "http://media.1-2"),
         ("http://example.com:08080", "http://example.com:8080"),
