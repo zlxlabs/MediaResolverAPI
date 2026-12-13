@@ -4,17 +4,19 @@ Media resolve API endpoint.
 Core API for resolving social media URLs into direct download links.
 """
 
+from contextlib import contextmanager
+import inspect
 import time
 from typing import Literal, Optional
 
+import anyio
 from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, Field, model_validator
 from loguru import logger
-from sqlalchemy.orm import Session
 
 from ..core.config import settings
 from .deps import verify_api_key
-from ..core.database import get_db
+from ..core.database import get_db, session_scope
 from ..services.url_parser import url_parser
 from ..services.video_resolver import VideoResolver, VideoResolverError
 from ..services.providers.base import AudioNotAvailableError
@@ -127,11 +129,84 @@ class ResolveResponse(BaseModel):
     error: Optional[str] = None
 
 
+def _get_db_override(http_request: Request):
+    app_obj = getattr(http_request, "app", None)
+    overrides = getattr(app_obj, "dependency_overrides", None)
+    return overrides.get(get_db) if overrides else None
+
+
+@contextmanager
+def _resolve_db_session(db_override):
+    """使用测试覆写的 get_db 或生产 session_scope 提供短生命期会话。"""
+    if db_override is None:
+        with session_scope() as db:
+            yield db
+        return
+
+    provided = db_override()
+    if not inspect.isgenerator(provided):
+        try:
+            yield provided
+        except Exception:
+            provided.rollback()
+            raise
+        return
+
+    try:
+        db = next(provided)
+    except StopIteration as exc:
+        raise RuntimeError("get_db override yielded no session") from exc
+    try:
+        yield db
+    except BaseException as exc:
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        try:
+            provided.throw(exc)
+        except StopIteration:
+            return
+        raise
+    else:
+        try:
+            next(provided)
+        except StopIteration:
+            pass
+    finally:
+        provided.close()
+
+
+async def _run_db(db_override, fn, *args):
+    """在工作线程的短生命期 DB 会话中执行同步数据库操作。"""
+    def _call():
+        with _resolve_db_session(db_override) as db:
+            return fn(db, *args)
+
+    return await anyio.to_thread.run_sync(_call)
+
+
+def _insert_usage_log(db, log_data: dict, duration_ms: int) -> None:
+    from ..models.usage_log import UsageLog
+
+    db.add(
+        UsageLog(
+            platform=log_data["platform"],
+            video_id=log_data["video_id"],
+            provider=log_data["provider"],
+            cache_hit=log_data["cache_hit"],
+            success=log_data["success"],
+            error_msg=log_data["error_msg"],
+            duration_ms=duration_ms,
+        )
+    )
+    db.commit()
+
+
 @router.post("/resolve", response_model=ResolveResponse)
 async def resolve_url(
     request: ResolveRequest,
     http_request: Request,
-    db: Session = Depends(get_db),
 ):
     """
     Resolve a social media URL into a direct download link with metadata.
@@ -144,6 +219,7 @@ async def resolve_url(
 
     # Usage tracking context
     start_time = time.monotonic()
+    db_override = _get_db_override(http_request)
     log_data = {
         "platform": None,
         "video_id": None,
@@ -198,7 +274,6 @@ async def resolve_url(
         log_data["platform"] = platform
         log_data["video_id"] = video_id
 
-        cache_service = CacheService(db)
         cache_quality = request.quality or ""
         translated_desc = None
         translation_result = TranslationResult(
@@ -207,8 +282,11 @@ async def resolve_url(
 
         # Step 3: Check cache（仅在已知 video_id 时；hybrid / by_url 兜底要解析后才拿到 id）
         if not use_hybrid and video_id and not request.force_refresh:
-            cached_info, cached_translation = cache_service.get_cached_video(
-                platform, video_id, request.download_mode, cache_quality
+            cached_info, cached_translation = await _run_db(
+                db_override,
+                lambda db: CacheService(db).get_cached_video(
+                    platform, video_id, request.download_mode, cache_quality
+                ),
             )
             if cached_info:
                 logger.info(f"Cache hit: {platform}:{video_id}")
@@ -233,13 +311,16 @@ async def resolve_url(
                         translated_desc = _translation_text(translation_result)
                         if translated_desc:
                             try:
-                                cache_service.update_translated_desc(
-                                    platform,
-                                    video_id,
-                                    translated_desc,
-                                    request.download_mode,
-                                    cache_quality,
-                                    original_description=original_description,
+                                await _run_db(
+                                    db_override,
+                                    lambda db: CacheService(db).update_translated_desc(
+                                        platform,
+                                        video_id,
+                                        translated_desc,
+                                        request.download_mode,
+                                        cache_quality,
+                                        original_description=original_description,
+                                    ),
                                 )
                             except Exception as backfill_err:
                                 logger.warning(
@@ -248,7 +329,6 @@ async def resolve_url(
                                     video_id,
                                     backfill_err,
                                 )
-                                db.rollback()
                 else:
                     translation_result = TranslationResult(
                         TranslationStatus.skipped_not_requested, None
@@ -292,13 +372,16 @@ async def resolve_url(
             translated_desc = _translation_text(translation_result)
 
         # Step 6: Cache result
-        cache_service.cache_video(
-            platform,
-            video_id,
-            video_info,
-            translated_desc,
-            request.download_mode,
-            cache_quality,
+        await _run_db(
+            db_override,
+            lambda db: CacheService(db).cache_video(
+                platform,
+                video_id,
+                video_info,
+                translated_desc,
+                request.download_mode,
+                cache_quality,
+            ),
         )
 
         # Step 7: Return response
@@ -331,18 +414,7 @@ async def resolve_url(
         # Write usage log (never blocks response)
         duration_ms = int((time.monotonic() - start_time) * 1000)
         try:
-            from ..models.usage_log import UsageLog
-            usage_entry = UsageLog(
-                platform=log_data["platform"],
-                video_id=log_data["video_id"],
-                provider=log_data["provider"],
-                cache_hit=log_data["cache_hit"],
-                success=log_data["success"],
-                error_msg=log_data["error_msg"],
-                duration_ms=duration_ms,
-            )
-            db.add(usage_entry)
-            db.commit()
+            await _run_db(db_override, _insert_usage_log, log_data, duration_ms)
         except Exception as log_err:
             logger.warning(f"Failed to write usage log: {log_err}")
 

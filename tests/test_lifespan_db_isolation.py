@@ -1,16 +1,21 @@
 """TestClient lifespan 数据库隔离测试（#98）。"""
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 
+from fastapi.testclient import TestClient
+from loguru import logger
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
 
 from app.core.database import Base
+import app.main as main_mod
 from app.models.usage_log import UsageLog
 from app.models.video_cache import VideoCache
 
@@ -144,3 +149,151 @@ def test_lifespan_cleans_only_memory_test_db(db):
             ]
     finally:
         verify_engine.dispose()
+
+
+def _wait_until(predicate, timeout: float = 2.0) -> None:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if predicate():
+            return
+        time.sleep(0.02)
+    raise AssertionError("condition not met before timeout")
+
+
+def test_periodic_cleanup_deletes_expired_data_without_restart(db, monkeypatch):
+    monkeypatch.setattr(main_mod, "_CLEANUP_INTERVAL_SECONDS", 0.02)
+
+    info_logs = []
+    with TestClient(main_mod.app, raise_server_exceptions=False) as client:
+        assert client.get("/health").status_code == 200
+        # setup_logging() 在 lifespan 启动时会 reset handlers，故在启动后挂接捕获 sink
+        sink_id = logger.add(info_logs.append, level="INFO", format="{message}")
+        try:
+            now = datetime.now(timezone.utc)
+            db.add_all(
+                [
+                    VideoCache(
+                        platform="tiktok",
+                        video_id="periodic-expired",
+                        video_data={"title": "expired"},
+                        provider="tikhub",
+                        cached_at=now - timedelta(days=2),
+                        expires_at=now - timedelta(minutes=5),
+                    ),
+                    VideoCache(
+                        platform="tiktok",
+                        video_id="periodic-fresh",
+                        video_data={"title": "fresh"},
+                        provider="tikhub",
+                        cached_at=now,
+                        expires_at=now + timedelta(hours=4),
+                    ),
+                    UsageLog(
+                        platform="tiktok",
+                        video_id="periodic-old-log",
+                        provider="tikhub",
+                        cache_hit=False,
+                        success=True,
+                        created_at=now - timedelta(days=60),
+                    ),
+                    UsageLog(
+                        platform="tiktok",
+                        video_id="periodic-fresh-log",
+                        provider="tikhub",
+                        cache_hit=False,
+                        success=True,
+                        created_at=now,
+                    ),
+                ]
+            )
+            db.commit()
+
+            def _cleaned():
+                db.expire_all()
+                caches = [r.video_id for r in db.query(VideoCache).all()]
+                logs = [r.video_id for r in db.query(UsageLog).all()]
+                return caches == ["periodic-fresh"] and logs == ["periodic-fresh-log"]
+
+            _wait_until(_cleaned, timeout=3.0)
+        finally:
+            logger.remove(sink_id)
+
+    assert any("Cleaned up 1 expired cache entries" in msg for msg in info_logs)
+    assert any("Cleaned up 1 old usage log entries" in msg for msg in info_logs)
+
+
+def test_periodic_cleanup_logs_warning_and_survives_errors(db, monkeypatch):
+    monkeypatch.setattr(main_mod, "_CLEANUP_INTERVAL_SECONDS", 0.02)
+
+    original_cleanup = main_mod._cleanup_expired_data
+    calls = 0
+    ready = threading.Event()
+
+    def flaky_cleanup():
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return original_cleanup()
+        ready.wait(timeout=2.0)
+        # 第 1 次为启动清理，第 2 次（首个周期 tick）抛错，第 3 次恢复正常清理
+        if calls == 2:
+            raise RuntimeError("simulated periodic cleanup error")
+        return original_cleanup()
+
+    monkeypatch.setattr(main_mod, "_cleanup_expired_data", flaky_cleanup)
+
+    warnings = []
+    with TestClient(main_mod.app, raise_server_exceptions=False) as client:
+        assert client.get("/health").status_code == 200
+        sink_id = logger.add(warnings.append, level="WARNING", format="{message}")
+        try:
+            now = datetime.now(timezone.utc)
+            db.add(
+                VideoCache(
+                    platform="tiktok",
+                    video_id="recover-after-error",
+                    video_data={"title": "expired"},
+                    provider="tikhub",
+                    cached_at=now - timedelta(days=2),
+                    expires_at=now - timedelta(minutes=5),
+                )
+            )
+            db.commit()
+            ready.set()
+
+            def _recovered():
+                db.expire_all()
+                return calls >= 3 and db.query(VideoCache).count() == 0
+
+            _wait_until(_recovered, timeout=3.0)
+        finally:
+            ready.set()
+            logger.remove(sink_id)
+
+    assert any(
+        "PERIODIC-CLEANUP-FAILED" in msg and "RuntimeError" in msg
+        for msg in warnings
+    )
+
+
+def test_lifespan_cancels_periodic_cleanup_task_on_shutdown(monkeypatch):
+    monkeypatch.setattr(main_mod, "_CLEANUP_INTERVAL_SECONDS", 3600.0)
+
+    async def exercise():
+        before_tasks = set(asyncio.all_tasks())
+        async with main_mod.lifespan(main_mod.app):
+            during_tasks = set(asyncio.all_tasks()) - before_tasks
+            assert len(during_tasks) >= 1
+            cleanup_tasks = [
+                t
+                for t in during_tasks
+                if "_periodic_cleanup_loop" in repr(t.get_coro())
+            ]
+            assert len(cleanup_tasks) == 1
+            cleanup_task = cleanup_tasks[0]
+            assert not cleanup_task.done()
+
+        assert cleanup_task.done()
+        assert cleanup_task.cancelled()
+
+    asyncio.run(exercise())

@@ -4,9 +4,13 @@ MediaResolverAPI - Social media URL to direct download link resolver.
 FastAPI application entry point.
 """
 
+import asyncio
 from contextlib import asynccontextmanager
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Optional
+
+import anyio
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -27,31 +31,51 @@ from .services.translation.openai import probe_translation_upstream
 init_observability()
 
 
+_CLEANUP_INTERVAL_SECONDS = 3600.0
+
+
 def _cleanup_expired_data():
-    """Clean up expired cache and old usage logs on startup."""
-    try:
-        from .models.usage_log import UsageLog
-        from .models.video_cache import VideoCache
+    """Clean up expired cache and old usage logs."""
+    from .models.usage_log import UsageLog
+    from .models.video_cache import VideoCache
 
-        db = database.SessionLocal()
+    with database.session_scope() as db:
+        now = datetime.now(timezone.utc)
+        expired = (
+            db.query(VideoCache)
+            .filter(VideoCache.expires_at < now)
+            .delete(synchronize_session=False)
+        )
+        if expired:
+            logger.info(f"Cleaned up {expired} expired cache entries")
+
+        cutoff = now - timedelta(days=settings.USAGE_LOG_RETENTION_DAYS)
+        old_logs = (
+            db.query(UsageLog)
+            .filter(UsageLog.created_at < cutoff)
+            .delete(synchronize_session=False)
+        )
+        if old_logs:
+            logger.info(f"Cleaned up {old_logs} old usage log entries")
+
+
+async def _periodic_cleanup_loop(interval_seconds: Optional[float] = None) -> None:
+    """后台周期清理过期缓存与超保留期用量日志，异常记 warning 后继续下轮。"""
+    while True:
+        interval = (
+            _CLEANUP_INTERVAL_SECONDS
+            if interval_seconds is None
+            else interval_seconds
+        )
+        await asyncio.sleep(interval)
         try:
-            # Clear expired cache
-            now = datetime.utcnow()
-            expired = db.query(VideoCache).filter(VideoCache.expires_at < now).delete()
-            if expired:
-                logger.info(f"Cleaned up {expired} expired cache entries")
-
-            # Clear old usage logs
-            cutoff = now - timedelta(days=settings.USAGE_LOG_RETENTION_DAYS)
-            old_logs = db.query(UsageLog).filter(UsageLog.created_at < cutoff).delete()
-            if old_logs:
-                logger.info(f"Cleaned up {old_logs} old usage log entries")
-
-            db.commit()
-        finally:
-            db.close()
-    except Exception as e:
-        logger.warning(f"Startup cleanup failed (non-fatal): {e}")
+            await anyio.to_thread.run_sync(_cleanup_expired_data)
+        except Exception as exc:
+            logger.warning(
+                "PERIODIC-CLEANUP-FAILED err_type={}: {}",
+                type(exc).__name__,
+                exc,
+            )
 
 
 @asynccontextmanager
@@ -68,19 +92,34 @@ async def lifespan(app: FastAPI):
         )
     database.init_db()
     logger.info("Database initialized")
-    _cleanup_expired_data()
-    if settings.TRANSLATION_STARTUP_PROBE:
-        translation_service = get_translation_service()
+    try:
+        await anyio.to_thread.run_sync(_cleanup_expired_data)
+    except Exception as exc:
+        logger.warning(
+            "Startup cleanup failed (non-fatal) err_type={}: {}",
+            type(exc).__name__,
+            exc,
+        )
+    cleanup_task = asyncio.create_task(_periodic_cleanup_loop())
+    try:
+        if settings.TRANSLATION_STARTUP_PROBE:
+            translation_service = get_translation_service()
+            try:
+                await probe_translation_upstream(translation_service)
+            except Exception as exc:
+                translation_service.open_circuit(type(exc).__name__)
+                logger.warning(
+                    "翻译启动探测异常，已打开熔断: {}", type(exc).__name__
+                )
+        yield
+    finally:
+        # Shutdown
+        logger.info("Shutting down")
+        cleanup_task.cancel()
         try:
-            await probe_translation_upstream(translation_service)
-        except Exception as exc:
-            translation_service.open_circuit(type(exc).__name__)
-            logger.warning(
-                "翻译启动探测异常，已打开熔断: {}", type(exc).__name__
-            )
-    yield
-    # Shutdown
-    logger.info("Shutting down")
+            await cleanup_task
+        except asyncio.CancelledError:
+            pass
 
 
 app = FastAPI(

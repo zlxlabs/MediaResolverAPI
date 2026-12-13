@@ -2,11 +2,33 @@
 数据库配置和连接管理模块
 """
 
-from sqlalchemy import create_engine
+from contextlib import contextmanager
+import sqlite3
+
+from sqlalchemy import create_engine, event
+from sqlalchemy.engine import Engine
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 
 from .config import settings
+
+
+@event.listens_for(Engine, "connect")
+def _configure_sqlite_connection(dbapi_connection, _connection_record):
+    """对文件 SQLite 启用 WAL、busy_timeout 与 synchronous=NORMAL；内存库跳过。"""
+    if not isinstance(dbapi_connection, sqlite3.Connection):
+        return
+    cursor = dbapi_connection.cursor()
+    try:
+        db_list = cursor.execute("PRAGMA database_list").fetchall()
+        is_file_db = any(row[1] == "main" and bool(row[2]) for row in db_list)
+        if not is_file_db:
+            return
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA busy_timeout=5000")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+    finally:
+        cursor.close()
 
 
 # SQLite数据库引擎
@@ -31,6 +53,20 @@ def get_db():
     db = SessionLocal()
     try:
         yield db
+    finally:
+        db.close()
+
+
+@contextmanager
+def session_scope():
+    """提供短事务上下文管理器；动态读取 SessionLocal 以兼容测试替换。"""
+    db = SessionLocal()
+    try:
+        yield db
+        db.commit()
+    except Exception:
+        db.rollback()
+        raise
     finally:
         db.close()
 
