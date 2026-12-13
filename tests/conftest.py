@@ -80,6 +80,15 @@ def justoneapi_token():
 
 
 @pytest.fixture(autouse=True)
+def public_base_url_auto():
+    """默认 auto 哨兵避免 lifespan 因空 PUBLIC_BASE_URL 拒启；用例内可覆盖。"""
+    original = settings.PUBLIC_BASE_URL
+    settings.PUBLIC_BASE_URL = "auto"
+    yield
+    settings.PUBLIC_BASE_URL = original
+
+
+@pytest.fixture(autouse=True)
 def disable_translation_startup_probe():
     """测试默认不让 TestClient 触发真实翻译上游探测。"""
     original_probe = settings.TRANSLATION_STARTUP_PROBE

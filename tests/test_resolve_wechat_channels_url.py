@@ -50,8 +50,8 @@ def _patch_wechat_fetch(monkeypatch):
     monkeypatch.setattr(TikHubProvider, "_call_endpoint", fake_call)
 
 
-def test_empty_public_base_uses_request_host(authed_client, monkeypatch):
-    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "")
+def test_auto_public_base_uses_request_host(authed_client, monkeypatch):
+    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "auto")
     _patch_wechat_fetch(monkeypatch)
     resp = _post("http://example.com:9000", {"url": SHARE_URL, "translate": False})
     assert resp.status_code == 200 and resp.json()["success"]
@@ -74,7 +74,7 @@ def test_explicit_public_base_url_wins_over_request_host(authed_client, monkeypa
 
 def test_cache_hit_uses_current_request_host_not_cached_host(authed_client, monkeypatch):
     """缓存必须只存相对路径，第二次换 Host 不能吐出第一次的域名。"""
-    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "")
+    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "auto")
     _patch_wechat_fetch(monkeypatch)
 
     first = _post(
@@ -98,7 +98,7 @@ def test_cache_hit_uses_current_request_host_not_cached_host(authed_client, monk
 
 
 def test_other_platform_absolute_video_url_untouched(authed_client, monkeypatch):
-    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "")
+    monkeypatch.setattr(settings, "PUBLIC_BASE_URL", "auto")
     monkeypatch.setattr(resolve_mod.url_parser, "is_short_url", lambda u: False)
     monkeypatch.setattr(
         resolve_mod.url_parser, "parse_url", lambda u: ("douyin", "7477059950577978636")
