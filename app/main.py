@@ -15,7 +15,7 @@ from fastapi.staticfiles import StaticFiles
 from loguru import logger
 
 from .core.config import settings
-from .core.database import init_db, SessionLocal
+from .core import database
 from .core.logging import setup_logging
 from .observability import init_observability
 from .api.resolve import get_translation_service, router as resolve_router
@@ -33,7 +33,7 @@ def _cleanup_expired_data():
         from .models.usage_log import UsageLog
         from .models.video_cache import VideoCache
 
-        db = SessionLocal()
+        db = database.SessionLocal()
         try:
             # Clear expired cache
             now = datetime.utcnow()
@@ -66,7 +66,7 @@ async def lifespan(app: FastAPI):
         logger.warning(
             "PUBLIC_BASE_URL 未设置，data.video_url 将按请求 Host 推导，跨机调用会拿到不可用地址"
         )
-    init_db()
+    database.init_db()
     logger.info("Database initialized")
     _cleanup_expired_data()
     if settings.TRANSLATION_STARTUP_PROBE:
@@ -144,7 +144,7 @@ async def translation_health():
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     """Global exception handler."""
-    logger.error(f"Unhandled exception: {exc}", exc_info=True)
+    logger.opt(exception=exc).error("Unhandled exception: {}", exc)
     return JSONResponse(
         status_code=500,
         content={"success": False, "error": "Internal server error"},

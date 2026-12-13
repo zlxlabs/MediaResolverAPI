@@ -5,6 +5,9 @@ Tests for dashboard API endpoints — stats, cache management, usage log.
 from datetime import datetime, timedelta
 
 import pytest
+from sqlalchemy.exc import OperationalError
+from sqlalchemy.orm import Query, Session
+
 from app.core.config import settings
 from app.models.usage_log import UsageLog
 from app.models.video_cache import VideoCache
@@ -155,3 +158,37 @@ class TestCacheManagement:
     def test_delete_nonexistent_cache(self, authed_client, db):
         resp = authed_client.delete("/api/dashboard/cache/tiktok/nonexistent")
         assert resp.status_code == 404
+
+    def test_delete_cache_db_error_returns_500_and_keeps_row(
+        self, authed_client, db, monkeypatch
+    ):
+        _seed_cache(db, count=1, platform="douyin")
+
+        def fail_delete(self, instance):
+            raise OperationalError("DELETE video_cache", None, Exception("disk error"))
+
+        monkeypatch.setattr(Session, "delete", fail_delete)
+
+        resp = authed_client.delete("/api/dashboard/cache/douyin/cached_0")
+        assert resp.status_code == 500
+        assert resp.json().get("detail") != "Cache entry not found"
+        assert (
+            db.query(VideoCache)
+            .filter_by(platform="douyin", video_id="cached_0")
+            .count()
+            == 1
+        )
+
+    def test_clear_expired_cache_db_error_returns_500_and_keeps_rows(
+        self, authed_client, db, monkeypatch
+    ):
+        _seed_cache(db, count=2, expired=True)
+
+        def fail_query_delete(self, synchronize_session="evaluate"):
+            raise OperationalError("DELETE video_cache", None, Exception("disk error"))
+
+        monkeypatch.setattr(Query, "delete", fail_query_delete)
+
+        resp = authed_client.post("/api/dashboard/cache/clear-expired")
+        assert resp.status_code == 500
+        assert db.query(VideoCache).count() == 2

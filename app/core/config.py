@@ -8,7 +8,7 @@ import importlib.metadata
 import os
 from pathlib import Path
 from typing import ClassVar, List, Optional
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
 
@@ -81,16 +81,16 @@ class Settings(BaseSettings):
 
     # Cache
     CACHE_ENABLED: bool = True
-    CACHE_TTL_HOURS: int = 12
+    CACHE_TTL_HOURS: int = Field(default=12, ge=1)
 
     # Usage log
-    USAGE_LOG_RETENTION_DAYS: int = 30
+    USAGE_LOG_RETENTION_DAYS: int = Field(default=30, ge=1)
 
     # HTTP client
     HTTP_TIMEOUT_SECONDS: int = 30
 
     # WeChat Channels streaming proxy
-    MAX_CONCURRENT_STREAMS: int = 4
+    MAX_CONCURRENT_STREAMS: int = Field(default=4, ge=1)
     STREAM_CHUNK_SIZE: int = 65536
     STREAM_WINDOW_BYTES: int = 4194304
 
@@ -104,7 +104,7 @@ class Settings(BaseSettings):
     # （docker/docker-compose.deploy.yml 有注释示例）。
     SPACE_CACHE_DIR: str = "/data/space-cache"
     # final 保留时长（按 mtime）；由「断点续传窗口」承诺推导（72h，codex 咨询定稿）
-    SPACE_CACHE_TTL_HOURS: int = 72
+    SPACE_CACHE_TTL_HOURS: int = Field(default=72, ge=1)
     # 磁盘可用空间低于该值（MB）时按 mtime 淘汰最旧 final 直至回升（水位熔断）
     SPACE_CACHE_MIN_FREE_MB: int = 2048
 

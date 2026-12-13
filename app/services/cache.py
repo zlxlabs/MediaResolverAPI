@@ -235,9 +235,9 @@ class CacheService:
                 return False
 
         except Exception as e:
-            logger.error(f"清除缓存失败: {e}")
+            logger.error("清除缓存失败: {}", e)
             self.db.rollback()
-            return False
+            raise
 
     def clear_expired_cache(self) -> int:
         """
@@ -259,6 +259,6 @@ class CacheService:
             return count
 
         except Exception as e:
-            logger.error(f"清理过期缓存失败: {e}")
+            logger.error("清理过期缓存失败: {}", e)
             self.db.rollback()
-            return 0
+            raise

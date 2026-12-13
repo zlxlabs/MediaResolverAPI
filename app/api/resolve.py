@@ -232,14 +232,23 @@ async def resolve_url(
                         )
                         translated_desc = _translation_text(translation_result)
                         if translated_desc:
-                            cache_service.update_translated_desc(
-                                platform,
-                                video_id,
-                                translated_desc,
-                                request.download_mode,
-                                cache_quality,
-                                original_description=original_description,
-                            )
+                            try:
+                                cache_service.update_translated_desc(
+                                    platform,
+                                    video_id,
+                                    translated_desc,
+                                    request.download_mode,
+                                    cache_quality,
+                                    original_description=original_description,
+                                )
+                            except Exception as backfill_err:
+                                logger.warning(
+                                    "CACHE-TRANSLATION-BACKFILL-FAILED {}:{} error={}",
+                                    platform,
+                                    video_id,
+                                    backfill_err,
+                                )
+                                db.rollback()
                 else:
                     translation_result = TranslationResult(
                         TranslationStatus.skipped_not_requested, None
