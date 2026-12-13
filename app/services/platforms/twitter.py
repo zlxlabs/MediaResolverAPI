@@ -51,7 +51,7 @@ class TwitterService(BasePlatformService):
                 "bitrate": candidate[5] if candidate[5] > 0 else None,
                 "width": candidate[2],
                 "height": candidate[3],
-                "quality": f"{candidate[3]}p" if candidate[3] > 0 else None,
+                "quality": f"{candidate[4]}p" if candidate[4] > 0 else None,
             }
             for candidate in sorted(
                 candidates,
@@ -84,7 +84,7 @@ class TwitterService(BasePlatformService):
                         key=lambda c: (c[4], -c[5]),
                     )
 
-        variant, video, width, height, _short_side, _bitrate = selected
+        variant, video, width, height, short_side, _bitrate = selected
         video_url = str(variant["url"])
         duration_ms = video.get("duration") or video.get("duration_millis")
         duration = None
@@ -110,7 +110,7 @@ class TwitterService(BasePlatformService):
             width=width,
             height=height,
             duration=duration,
-            quality=f"{height}p",
+            quality=f"{short_side}p" if short_side > 0 else None,
             variants=variants,
             view_count=self._parse_count(data.get("views")),
             like_count=self._parse_count(data.get("likes")),

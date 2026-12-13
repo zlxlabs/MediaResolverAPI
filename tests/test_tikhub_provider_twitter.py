@@ -439,3 +439,50 @@ def test_parser_unknown_resolution_pool_order():
     info = TwitterService("k", "b")._parse_response(payload)
     assert info is not None
     assert info.video_url.endswith("twitter_720.mp4")
+
+
+def test_parser_portrait_quality_uses_short_side_and_unknown_is_none():
+    """#101：竖屏 quality 标签按短边计算；宽高未知时为 None（非 "0p"）。"""
+    portrait = load("tweet_video")
+    portrait["data"]["media"]["video"][0]["original_info"] = {
+        "width": 720,
+        "height": 1280,
+    }
+    portrait["data"]["media"]["video"][0]["variants"] = [
+        {
+            "content_type": "video/mp4",
+            "url": "https://video.twimg.com/amplify_video/fake/avc1/360x640/portrait_360.mp4",
+            "bitrate": 832000,
+        },
+        {
+            "content_type": "video/mp4",
+            "url": "https://video.twimg.com/amplify_video/fake/avc1/720x1280/portrait_720.mp4",
+            "bitrate": 2176000,
+        },
+    ]
+    info = TwitterService("k", "b")._parse_response(portrait)
+    assert info is not None
+    assert info.width == 720 and info.height == 1280
+    assert info.quality == "720p"
+    assert [v["quality"] for v in info.variants] == ["360p", "720p"]
+
+    unknown = load("tweet_video")
+    unknown["data"]["media"]["video"][0].pop("original_info", None)
+    unknown["data"]["media"]["video"][0]["variants"] = [
+        {
+            "content_type": "video/mp4",
+            "url": "https://video.twimg.com/amplify_video/fake/no_dim.mp4",
+            "bitrate": 1000000,
+        }
+    ]
+    unknown_info = TwitterService("k", "b")._parse_response(unknown)
+    assert unknown_info is not None
+    assert unknown_info.quality is None
+    assert unknown_info.variants[0]["quality"] is None
+
+    # 单边为 0 时短边也为 0，同样返回 None
+    unknown["data"]["media"]["video"][0]["original_info"] = {"width": 0, "height": 1280}
+    partial_info = TwitterService("k", "b")._parse_response(unknown)
+    assert partial_info is not None
+    assert partial_info.quality is None
+    assert partial_info.variants[0]["quality"] is None

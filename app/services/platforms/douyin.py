@@ -39,6 +39,15 @@ class DouyinService(BasePlatformService):
             return data
         return None
 
+    def _is_h265(self, item: Any) -> bool:
+        """判断 bit_rate 档位是否为 H.265 / ByteVC1 编码。"""
+        if not isinstance(item, dict):
+            return False
+        return (
+            self._parse_count(item.get("is_h265")) == 1
+            or self._parse_count(item.get("is_bytevc1")) == 1
+        )
+
     def _parse_response(
         self, response_data: Dict[str, Any], quality: Optional[str] = None
     ) -> Optional[VideoInfo]:
@@ -68,29 +77,42 @@ class DouyinService(BasePlatformService):
             author_id = self._safe_get(author, "unique_id", "")
 
             # 视频文件信息
-            bit_rate_list = self._safe_get(aweme_detail, "video.bit_rate", [])
-            if not bit_rate_list:
+            play_addr_h264 = self._safe_get(aweme_detail, "video.play_addr_h264")
+            h264_url = (
+                self._safe_get(play_addr_h264, "url_list.0", "")
+                if isinstance(play_addr_h264, dict)
+                else ""
+            )
+            raw_bit_rate = self._safe_get(aweme_detail, "video.bit_rate", [])
+            bit_rate_list = raw_bit_rate if isinstance(raw_bit_rate, list) else []
+            if not h264_url and not bit_rate_list:
                 logger.error("抖音响应数据中缺少视频下载信息")
                 return None
 
-            if quality is None:
-                bit_rate = bit_rate_list[0]
-            else:
+            selected_bit_rate = None
+            if quality is not None and bit_rate_list:
                 cap = int(quality[:-1])
                 candidates = []
                 for item in bit_rate_list:
                     play_addr = item.get("play_addr") if isinstance(item, dict) else None
-                    if not isinstance(play_addr, dict) or not play_addr.get("url_list"):
+                    if not isinstance(play_addr, dict) or not self._safe_get(
+                        play_addr, "url_list.0", ""
+                    ):
                         continue
-                    width = self._parse_count(play_addr.get("width")) or 0
-                    height = self._parse_count(play_addr.get("height")) or 0
-                    if width > 0 and height > 0:
-                        candidates.append((item, min(width, height)))
+                    w = self._parse_count(play_addr.get("width")) or 0
+                    h = self._parse_count(play_addr.get("height")) or 0
+                    if w > 0 and h > 0:
+                        candidates.append((item, min(w, h)))
 
                 if candidates:
-                    at_or_below = [item for item in candidates if item[1] <= cap]
+                    # 优先在非 H.265 候选中按上限选流，无 H.264 候选时再放宽到 H.265。
+                    h264_candidates = [
+                        c for c in candidates if not self._is_h265(c[0])
+                    ]
+                    pool = h264_candidates or candidates
+                    at_or_below = [item for item in pool if item[1] <= cap]
                     if at_or_below:
-                        bit_rate = max(
+                        selected_bit_rate = max(
                             at_or_below,
                             key=lambda item: (
                                 item[1],
@@ -98,21 +120,37 @@ class DouyinService(BasePlatformService):
                             ),
                         )[0]
                     else:
-                        bit_rate = min(
-                            [item for item in candidates if item[1] > cap],
+                        selected_bit_rate = min(
+                            [item for item in pool if item[1] > cap],
                             key=lambda item: (
                                 item[1],
                                 -(self._parse_count(item[0].get("bit_rate")) or 0),
                             ),
                         )[0]
-                else:
-                    # 无可用分辨率元数据时 quality 按平台约定 no-op。
-                    bit_rate = bit_rate_list[0]
 
-            video_url = self._safe_get(bit_rate, "play_addr.url_list.0", "")
-            width = self._safe_get(bit_rate, "play_addr.width", 0)
-            height = self._safe_get(bit_rate, "play_addr.height", 0)
-            quality_label = self._safe_get(bit_rate, "gear_name", "")
+            if selected_bit_rate is None and h264_url:
+                video_url = h264_url
+                width = self._safe_get(play_addr_h264, "width", 0)
+                height = self._safe_get(play_addr_h264, "height", 0)
+                quality_label = "h264_original"
+            else:
+                bit_rate = selected_bit_rate
+                if bit_rate is None:
+                    # 无 play_addr_h264 时优先取非 H.265 档位，全为 H.265 则回落第一档。
+                    bit_rate = next(
+                        (
+                            item
+                            for item in bit_rate_list
+                            if isinstance(item, dict)
+                            and not self._is_h265(item)
+                            and self._safe_get(item, "play_addr.url_list.0", "")
+                        ),
+                        bit_rate_list[0],
+                    )
+                video_url = self._safe_get(bit_rate, "play_addr.url_list.0", "")
+                width = self._safe_get(bit_rate, "play_addr.width", 0)
+                height = self._safe_get(bit_rate, "play_addr.height", 0)
+                quality_label = self._safe_get(bit_rate, "gear_name", "")
 
             # 统计信息
             statistics = self._safe_get(aweme_detail, "statistics", {})
