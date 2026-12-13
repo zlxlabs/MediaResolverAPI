@@ -108,7 +108,8 @@ def _strip_controls(text: str) -> str:
 
 
 def _char_display_width(ch: str) -> int:
-    if unicodedata.combining(ch):
+    # Mn/Me 为零宽组合/包围标记；Mc 间距标记的宽度由字形簇取最大值决定，不单独计宽。
+    if unicodedata.category(ch) in ("Mn", "Me"):
         return 0
     if unicodedata.east_asian_width(ch) in ("W", "F"):
         return 2
@@ -135,8 +136,11 @@ def _grapheme_clusters(text: str) -> list[str]:
             i += 1
         while i < n:
             ch = text[i]
+            # 按 Unicode 类别 Mn/Mc/Me 判断组合字符：覆盖 combining class == 0
+            # 的间距元音符号（如印地语 ा U+093E，category=Mc），
+            # unicodedata.combining() 对其返回 0 会把 का 拆开。
             if (
-                unicodedata.combining(ch)
+                unicodedata.category(ch) in ("Mn", "Mc", "Me")
                 or ch in _VARIATION_SELECTORS
                 or ch in _SKIN_TONES
                 or ch == _KEYCAP
@@ -152,6 +156,9 @@ def _grapheme_clusters(text: str) -> list[str]:
 
 
 def _cluster_width(cluster: str) -> int:
+    # 按键帽 emoji（如 1️⃣ = '1' + VS16 + U+20E3）按单个宽字符计 2。
+    if _KEYCAP in cluster:
+        return 2
     # ZWJ 序列按单字形簇计宽取最宽基字，如 👨‍👩‍👧‍👦 / 👩‍💻 均为 2。
     return max((_char_display_width(ch) for ch in cluster if ch != _ZWJ), default=0)
 
@@ -204,6 +211,17 @@ def _strip_trailing_entities(line: str) -> str:
     return line
 
 
+def _has_substantive_content(line: str) -> bool:
+    """行是否含实质内容：存在非按键帽簇且含字母/数字/CJK 的字形簇。
+
+    按键帽簇（如 1️⃣）虽含数字码点，但只是装饰符号，不算正文实质内容。
+    """
+    return any(
+        _KEYCAP not in cluster and any(ch.isalnum() for ch in cluster)
+        for cluster in _grapheme_clusters(line)
+    )
+
+
 def _derive_short_title(source: str, max_width: int) -> str:
     """从文案派生单行短标题：逐行剥尾部实体、折叠空白，取首个有实质内容行。"""
     normalized = _strip_controls(_normalize_line_breaks(source))
@@ -211,13 +229,17 @@ def _derive_short_title(source: str, max_width: int) -> str:
         collapsed = " ".join(_strip_trailing_entities(raw_line).split())
         if not collapsed:
             continue
-        if any(ch.isalnum() for ch in collapsed):
+        if _has_substantive_content(collapsed):
             return _truncate_display(collapsed, max_width)
     return ""
 
 
 def normalize_title_and_description(
-    title: str, description: str, *, max_width: int = 80
+    title: str,
+    description: str,
+    *,
+    max_width: int = 80,
+    has_native_title: bool = True,
 ) -> tuple[str, str]:
     """统一对外文本契约（#104），纯函数、幂等、零文本丢失。
 
@@ -226,14 +248,24 @@ def normalize_title_and_description(
     - ``title`` 为单行短标题（显示宽度 ≤ ``max_width``，CJK 算 2）：
       空标题与旧缓存粗截断签名从 ``description`` 重新派生；单行不超宽的
       原生标题原样保留；多行/超宽的全文标题则从自身派生短标题。
+    - ``has_native_title=False``（TikTok / Twitter / 微信视频号 / 抖音 / IG /
+      快手等无原生标题、把文案副本塞进 ``title`` 的平台）：``title`` 非空也
+      一律从 ``description`` 统一派生（剥尾部实体）；``description`` 为空时
+      先把完整 ``title`` 保底赋给 ``description`` 再派生。原生标题平台
+      （YouTube / 小红书 / X Space）传 True，单行短标题绝不误伤。
     """
     title = title or ""
     description = description or ""
     max_width = max(1, int(max_width))
 
-    # description 保底：整段文案只在 title 里时零文本丢失。
+    # description 保底：整段文案只在 title 里时零文本丢失。无原生标题平台
+    # 的 title 本就是文案副本，description 为空时无条件保底。
     if not description.strip() and title.strip():
-        if "\n" in _normalize_line_breaks(title).strip() or _display_width(title) > max_width:
+        if (
+            not has_native_title
+            or "\n" in _normalize_line_breaks(title).strip()
+            or _display_width(title) > max_width
+        ):
             description = title
 
     # 无原生标题：从 description 派生。
@@ -245,6 +277,11 @@ def normalize_title_and_description(
         len(description) > _OLD_CACHE_PREFIX_LEN
         and title == description[:_OLD_CACHE_PREFIX_LEN] + "..."
     ):
+        return _derive_short_title(description, max_width), description
+
+    # 无原生标题平台的文案副本（单行短文案也一样）：统一从 description 派生，
+    # 剥尾部 #话题/@某人/URL；纯话题/URL/按键帽等无实质内容时返回 ""。
+    if not has_native_title:
         return _derive_short_title(description, max_width), description
 
     # 原生单行短标题：原样保留（包括与 description 相同、含句中/尾部 #tag 的情况）。

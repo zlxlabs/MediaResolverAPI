@@ -21,30 +21,41 @@ WOMAN_TECH = "👩\u200d💻"  # 👩‍💻
 
 
 def _width(text: str) -> int:
-    """独立于实现的字形簇宽度：ZWJ 序列计 2，组合记号/VS/肤色计 0，CJK/emoji 计 2。"""
+    """独立于实现的字形簇宽度：ZWJ 序列/按键帽簇计 2，组合记号/VS/肤色计 0，CJK/emoji 计 2。"""
     width = 0
-    prev_zwj = False
-    for ch in text:
-        if ch == "\u200d":
-            prev_zwj = True
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if ch == "\u20e3":  # 按键帽簇整体计 2，前序基字已在上一轮计过则需回补
+            width += 1
+            i += 1
             continue
-        if (
-            unicodedata.combining(ch)
-            or "\ufe00" <= ch <= "\ufe0f"
-            or "\U0001f3fb" <= ch <= "\U0001f3ff"
-        ):
-            continue
-        if prev_zwj:
-            prev_zwj = False
-            continue
+        i += 1
+        # 吸收 ZWJ 序列后续基字与组合修饰（VS/肤色/Mn/Mc/Me/键帽帽）。
+        while i < n:
+            nxt = text[i]
+            if nxt == "\u200d" and i + 1 < n:
+                i += 2
+                continue
+            if (
+                unicodedata.category(nxt) in ("Mn", "Mc", "Me")
+                or "\ufe00" <= nxt <= "\ufe0f"
+                or "\U0001f3fb" <= nxt <= "\U0001f3ff"
+            ):
+                if nxt == "\u20e3":
+                    width += 1  # 基字按窄字符计 1，键帽簇补足到 2
+                i += 1
+                continue
+            break
         width += 2 if unicodedata.east_asian_width(ch) in ("W", "F") or ord(ch) >= 0x1F000 else 1
     return width
 
 
-def _info(title: str, description: str) -> VideoInfo:
+def _info(title: str, description: str, platform: str = "wechat_channels") -> VideoInfo:
     return VideoInfo(
         video_id="v1",
-        platform="wechat_channels",
+        platform=platform,
         title=title,
         description=description,
         author_name="a",
@@ -198,18 +209,28 @@ def test_long_cjk_single_line_truncated_and_idempotent():
     )
 
 
-def test_zwj_cluster_not_split_at_truncation_boundary():
-    # 截断预算恰好落在 👩‍💻 之后：簇不得被拆成 👩 + …。
-    text = "测" * 38 + WOMAN_TECH + "之后的正文继续延伸填充宽度测" * 3
+def test_zwj_cluster_included_whole_at_truncation_boundary():
+    # 38 CJK（宽 76）+ 👨‍👩‍👧‍👦（簇宽 2）= 78 ≤ 预算 79：整簇保留，绝无孤立 ZWJ/拆开子码点。
+    text = "测" * 38 + FAMILY + "测" * 10
     out_title, out_description = normalize_title_and_description("", text)
     assert out_description == text
-    assert _width(out_title) <= 80
-    assert WOMAN_TECH in out_title or "…正文" not in out_title
-    assert WOMAN_TECH not in out_title or out_title.count("\u200d") == 1
+    assert out_title == "测" * 38 + FAMILY + "\u2026"
+    assert out_title.count(FAMILY) == 1
     assert normalize_title_and_description(out_title, out_description) == (
         out_title,
         out_description,
     )
+
+
+def test_zwj_cluster_excluded_whole_at_truncation_boundary():
+    # 39 CJK（宽 78）+ 👩‍💻（簇宽 2）= 80 > 预算 79：整簇排除（不得只剩 👩 或孤立 ZWJ）。
+    text = "测" * 39 + WOMAN_TECH + "之后的正文继续延伸填充宽度"
+    out_title, out_description = normalize_title_and_description("", text)
+    assert out_description == text
+    assert out_title == "测" * 39 + "\u2026"
+    assert "\u200d" not in out_title
+    assert "👩" not in out_title
+    assert "💻" not in out_title
 
 
 def test_zwj_width_counts_as_single_cluster_width_two():
@@ -231,9 +252,84 @@ def test_build_response_applies_contract():
 
 
 def test_build_response_preserves_native_short_title():
-    resp = _build_response(_info("A Real YouTube Title", "full description here"))
+    resp = _build_response(
+        _info("A Real YouTube Title", "full description here", platform="youtube")
+    )
     assert resp.title == "A Real YouTube Title"
     assert resp.description == "full description here"
+
+
+@pytest.mark.parametrize(
+    "platform,title,description,expected_title",
+    [
+        # 无原生标题平台的文案副本（title==description 单行短文案）：统一派生，剥尾部实体
+        ("tiktok", "hello world #fyp @someone", "hello world #fyp @someone", "hello world"),
+        ("twitter", "hello world https://t.co/abc", "hello world https://t.co/abc", "hello world"),
+        ("wechat_channels", "短文案 #话题", "短文案 #话题", "短文案"),
+        ("douyin", "抖音短文案 @张三", "抖音短文案 @张三", "抖音短文案"),
+        # 纯话题/纯链接文案副本：无实质内容返回 ""
+        ("tiktok", "#只有话题", "#只有话题", ""),
+        ("twitter", "https://example.com/video", "https://example.com/video", ""),
+        # 原生标题平台：title==description 含 #tag 也绝不误伤
+        ("youtube", "Real Title #tag", "Real Title #tag", "Real Title #tag"),
+        ("xiaohongshu", "我的短标题 #日常", "我的短标题 #日常", "我的短标题 #日常"),
+        ("twitter_space", "Space Title #tag", "Space Title #tag", "Space Title #tag"),
+    ],
+)
+def test_build_response_platform_native_flag(platform, title, description, expected_title):
+    resp = _build_response(_info(title, description, platform=platform))
+    assert resp.title == expected_title, platform
+    assert resp.description == description
+
+
+def test_no_native_title_empty_description_falls_back_then_derives():
+    # description 为空：先保底完整 title 落 description，再派生（零文本丢失）。
+    out_title, out_description = normalize_title_and_description(
+        "短文案 #话题", "", has_native_title=False
+    )
+    assert out_description == "短文案 #话题"
+    assert out_title == "短文案"
+    # 对照：原生平台单行短标题 + 空 description 不保底、原样保留。
+    out_title2, out_description2 = normalize_title_and_description("短文案 #话题", "")
+    assert out_title2 == "短文案 #话题"
+    assert out_description2 == ""
+
+
+def test_keycap_width_two_and_pure_keycap_no_substance():
+    keycap = "1\ufe0f\u20e3"  # 1️⃣
+    assert _width(keycap) == 2
+    # 39 CJK（宽 78）+ 按键帽簇（宽 2）= 80 上限内：原生单行标题一字不改保留；
+    # 若按键帽按窄字符计 1 也会保留，故再用 40 CJK 判别：宽 80+2 超限须截断整簇排除。
+    title = "测" * 39 + keycap
+    out_title, _ = normalize_title_and_description(title, "任意描述正文")
+    assert out_title == title
+    over = "测" * 40 + keycap
+    out_title2, _ = normalize_title_and_description(over, over)
+    assert out_title2 == "测" * 39 + "\u2026"
+    assert "\u20e3" not in out_title2
+    # 纯按键帽 + 行尾话题：无实质内容（按键帽簇不算正文），派生返回 ""
+    assert normalize_title_and_description("", f"{keycap}2\ufe0f\u20e3 #fyp")[0] == ""
+    assert normalize_title_and_description("", f"{keycap} #fyp")[0] == ""
+
+
+def test_zero_combining_class_cluster_not_split():
+    ka = "\u0915\u093e"  # का：क (Lo) + ा (Mc, combining class == 0)
+    assert unicodedata.combining("\u093e") == 0
+    assert unicodedata.category("\u093e") == "Mc"
+    assert _width(ka) == 1
+    # 39 ka 簇宽 39 + 第 40 簇恰落截断预算外时整簇处理：
+    # 41 个 ka（宽 41）用小 max_width 精确断言截断不断在 क|ा 之间。
+    text = ka * 50
+    out_title, out_description = normalize_title_and_description(
+        "", text, max_width=10
+    )
+    assert out_description == text
+    assert out_title == ka * 9 + "\u2026"
+    assert out_title.count("\u0915") == 9
+    assert out_title.count("\u093e") == 9
+    # 正常派生时整簇保留出现
+    out_title2, _ = normalize_title_and_description("", f"{ka} शुरू हुआ")
+    assert out_title2 == f"{ka} शुरू हुआ"
 
 
 def test_build_response_old_cache_rederived():

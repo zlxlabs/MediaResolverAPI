@@ -423,7 +423,8 @@ def test_resolve_after_startup_probe_bounds_timeout_and_opens_circuit_on_500(
     assert d1["translation_status"] == "failed"
     assert d1["translated_description"] is None
     assert d1["video_url"] == "https://cdn.example/video.mp4"
-    assert d1["title"] == "A video"
+    # TikTok 无原生标题：title 按 #104 契约从 description 派生（见 test_text_contract）
+    assert d1["title"] == "An English description"
 
     mode[0] = "http_500"
     r2 = authed_client.post("/api/resolve", json={"url": url})

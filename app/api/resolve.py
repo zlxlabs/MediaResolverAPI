@@ -35,6 +35,11 @@ router = APIRouter(dependencies=[Depends(verify_api_key)])
 # 抖音另由 use_hybrid 兜底，不在此列。（评审 Issue 5）
 URL_FALLBACK_PLATFORMS = frozenset({"kuaishou", "instagram", "wechat_channels"})
 
+# 有原生短标题字段的平台集合（#104）：其 title 即使与 description 相同、
+# 含尾部 #tag 也不得误伤；其余平台（TikTok/Twitter/微信视频号/抖音/IG/
+# 快手等）把文案副本塞进 title，须走统一派生（has_native_title=False）。
+_NATIVE_TITLE_PLATFORMS = frozenset({"youtube", "xiaohongshu", "twitter_space"})
+
 # Shared service instances
 _video_resolver: Optional[VideoResolver] = None
 _translation_service: Optional[TranslationService] = None
@@ -403,7 +408,9 @@ def _build_response(
     旧缓存命中也立刻满足新契约。
     """
     norm_title, norm_description = normalize_title_and_description(
-        video_info.title, video_info.description
+        video_info.title,
+        video_info.description,
+        has_native_title=(video_info.platform in _NATIVE_TITLE_PLATFORMS),
     )
     return VideoInfoResponse(
         platform=video_info.platform,
