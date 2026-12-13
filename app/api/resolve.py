@@ -371,9 +371,9 @@ async def resolve_url(
 
 
 def _public_origin(http_request: Request) -> str:
-    """显式 PUBLIC_BASE_URL 优先；未配置则用当前请求的 Host。"""
+    """显式 PUBLIC_BASE_URL 优先；"auto"（或防御性留空）则用当前请求的 Host。"""
     configured = (settings.PUBLIC_BASE_URL or "").strip()
-    if configured:
+    if configured and configured.lower() != "auto":
         return configured.rstrip("/")
     return str(http_request.base_url).rstrip("/")
 

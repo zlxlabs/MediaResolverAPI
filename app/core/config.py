@@ -5,9 +5,13 @@ Loads settings from environment variables using Pydantic.
 """
 
 import importlib.metadata
+import ipaddress
 import os
+import re
 from pathlib import Path
 from typing import ClassVar, List, Optional
+from urllib.parse import urlparse
+
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings
 
@@ -15,6 +19,61 @@ from pydantic_settings import BaseSettings
 def _dist_version() -> str:
     """从已安装发行包元数据取版本，唯一字面量在 pyproject.toml。"""
     return importlib.metadata.version("media-resolver-api")
+
+
+def _validate_public_base_url(value) -> str:
+    """PUBLIC_BASE_URL 严格校验：空/auto 放行，其余须为合法 http(s)://host[:port]。"""
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        raise ValueError("PUBLIC_BASE_URL must be a string")
+    if not value.strip():
+        return ""
+    if value.lower() == "auto":
+        return "auto"
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in value):
+        raise ValueError("PUBLIC_BASE_URL must not contain whitespace or control characters")
+    if "?" in value or "#" in value:
+        raise ValueError("PUBLIC_BASE_URL must not contain query or fragment")
+    parsed = urlparse(value)
+    scheme = parsed.scheme.lower()
+    if scheme not in ("http", "https"):
+        raise ValueError("PUBLIC_BASE_URL scheme must be http or https")
+    if parsed.params or parsed.path not in ("", "/"):
+        raise ValueError("PUBLIC_BASE_URL must not contain a path")
+    if "@" in parsed.netloc or not parsed.netloc:
+        raise ValueError("PUBLIC_BASE_URL must not contain userinfo")
+    hostname = parsed.hostname
+    if not hostname:
+        raise ValueError("PUBLIC_BASE_URL must contain a host")
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError(f"PUBLIC_BASE_URL has an invalid port: {exc}") from exc
+    if port is not None and not 1 <= port <= 65535:
+        raise ValueError("PUBLIC_BASE_URL port must be in 1..65535")
+    try:
+        ip = ipaddress.ip_address(hostname)
+    except ValueError:
+        ip = None
+    if ip is not None:
+        host_part = f"[{hostname}]" if ip.version == 6 else hostname
+    else:
+        if len(hostname) > 253:
+            raise ValueError("PUBLIC_BASE_URL host is too long")
+        labels = hostname.split(".")
+        for label in labels:
+            if not 1 <= len(label) <= 63 or not re.fullmatch(r"[A-Za-z0-9-]+", label):
+                raise ValueError("PUBLIC_BASE_URL host is not a valid DNS name")
+            if label.startswith("-") or label.endswith("-"):
+                raise ValueError("PUBLIC_BASE_URL host label must not start or end with '-'")
+        if not any(ch.isalpha() for ch in labels[-1]):
+            raise ValueError("PUBLIC_BASE_URL host must not be all-numeric / have a numeric TLD")
+        host_part = hostname
+    port_part = f":{port}" if port is not None else ""
+    if parsed.netloc.lower() != f"{host_part}{port_part}".lower():
+        raise ValueError("PUBLIC_BASE_URL authority is malformed")
+    return f"{scheme}://{host_part}{port_part}"
 
 
 class Settings(BaseSettings):
@@ -26,8 +85,14 @@ class Settings(BaseSettings):
     # 镜像构建时由 build-arg 注入，用于 /health 可观测与故障对账
     GIT_SHA: str = "unknown"
     DEBUG: bool = False
-    # 对外公开基址。留空则 API 层用当前请求的 Host 推导；仅在反代未透传正确 Host 时才需要设置。
+    # 对外公开基址（生产必填）：合法 http(s)://host[:port]；本地开发显式填 "auto" 按请求 Host 推导。
+    # 留空仅允许纯单元测试直接构造 Settings，lifespan 启动时会拒绝启动。
     PUBLIC_BASE_URL: str = ""
+
+    @field_validator("PUBLIC_BASE_URL", mode="before")
+    @classmethod
+    def _validate_public_base_url_field(cls, value):
+        return _validate_public_base_url(value)
 
     # Database
     DATABASE_URL: str = "sqlite:///./data/media_resolver.db"
