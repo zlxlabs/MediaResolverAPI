@@ -10,10 +10,11 @@ from unittest.mock import AsyncMock
 import httpx
 from loguru import logger
 from sqlalchemy import create_engine, event
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
+from app.core import database
 from app.core.config import settings
-from app.core.database import Base, get_db
+from app.core.database import Base
 from app.main import app
 from app.models.usage_log import UsageLog
 from app.models.video_cache import VideoCache
@@ -257,8 +258,13 @@ def test_truncated_translation_is_not_cached_and_can_be_retried(
 def test_late_translation_does_not_overwrite_refreshed_source(tmp_path, monkeypatch):
     import app.api.resolve as resolve_mod
 
-    engine = create_engine(f"sqlite:///{tmp_path / 'cache.db'}")
+    engine = create_engine(
+        f"sqlite:///{tmp_path / 'cache.db'}",
+        connect_args={"check_same_thread": False},
+    )
+    database.configure_sqlite_engine(engine)
     Base.metadata.create_all(engine)
+    FileSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
     old, fresh = _video_info(), _video_info()
     fresh.description = "A revised description"
     fresh_translation = "新版译文"
@@ -266,15 +272,11 @@ def test_late_translation_does_not_overwrite_refreshed_source(tmp_path, monkeypa
     with Session(engine) as db:
         assert CacheService(db).cache_video(old.platform, old.video_id, old)
 
-    def request_db():
-        with Session(engine) as db:
-            yield db
-
     class _FreshResolver:
         async def resolve(self, **kwargs):
             return fresh, "tikhub"
 
-    monkeypatch.setitem(app.dependency_overrides, get_db, request_db)
+    monkeypatch.setattr(database, "SessionLocal", FileSessionLocal)
     monkeypatch.setattr(settings, "API_KEY", "test-key")
     monkeypatch.setattr(resolve_mod, "get_video_resolver", _FreshResolver)
 

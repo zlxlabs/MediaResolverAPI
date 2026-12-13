@@ -10,7 +10,7 @@ from sqlalchemy.orm import Session, sessionmaker
 import app.api.resolve as resolve_mod
 from app.core import database
 from app.core.config import settings
-from app.core.database import Base, session_scope
+from app.core.database import Base, configure_sqlite_engine, session_scope
 from app.main import app
 from app.models.usage_log import UsageLog
 from app.models.video_cache import VideoCache
@@ -23,6 +23,7 @@ def test_sqlite_file_engine_enables_wal_and_busy_timeout(tmp_path):
         f"sqlite:///{db_path}",
         connect_args={"check_same_thread": False},
     )
+    configure_sqlite_engine(file_engine)
     try:
         with file_engine.connect() as conn:
             journal_mode = conn.execute(text("PRAGMA journal_mode")).scalar()
@@ -37,6 +38,7 @@ def test_sqlite_file_engine_enables_wal_and_busy_timeout(tmp_path):
         file_engine.dispose()
 
     mem_engine = create_engine("sqlite://")
+    configure_sqlite_engine(mem_engine)
     try:
         with mem_engine.connect() as conn:
             mem_mode = conn.execute(text("PRAGMA journal_mode")).scalar()
@@ -51,6 +53,7 @@ def test_session_scope_commits_rolls_back_and_respects_sessionlocal_override(tmp
         f"sqlite:///{db_path}",
         connect_args={"check_same_thread": False},
     )
+    configure_sqlite_engine(file_engine)
     Base.metadata.create_all(bind=file_engine)
     CustomSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=file_engine)
 
@@ -99,6 +102,7 @@ def test_concurrent_resolve_on_file_sqlite_does_not_exhaust_pool_or_block_health
         f"sqlite:///{db_path}",
         connect_args={"check_same_thread": False},
     )
+    configure_sqlite_engine(file_engine)
     Base.metadata.create_all(bind=file_engine)
     FileSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=file_engine)
 
@@ -201,6 +205,7 @@ def test_dashboard_sync_routes_do_not_block_health_event_loop(tmp_path, monkeypa
         f"sqlite:///{db_path}",
         connect_args={"check_same_thread": False},
     )
+    configure_sqlite_engine(file_engine)
     Base.metadata.create_all(bind=file_engine)
     FileSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=file_engine)
 

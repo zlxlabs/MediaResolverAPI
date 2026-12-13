@@ -4,8 +4,6 @@ Media resolve API endpoint.
 Core API for resolving social media URLs into direct download links.
 """
 
-from contextlib import contextmanager
-import inspect
 import time
 from typing import Literal, Optional
 
@@ -16,7 +14,7 @@ from loguru import logger
 
 from ..core.config import settings
 from .deps import verify_api_key
-from ..core.database import get_db, session_scope
+from ..core.database import session_scope
 from ..services.url_parser import url_parser
 from ..services.video_resolver import VideoResolver, VideoResolverError
 from ..services.providers.base import AudioNotAvailableError
@@ -129,58 +127,10 @@ class ResolveResponse(BaseModel):
     error: Optional[str] = None
 
 
-def _get_db_override(http_request: Request):
-    app_obj = getattr(http_request, "app", None)
-    overrides = getattr(app_obj, "dependency_overrides", None)
-    return overrides.get(get_db) if overrides else None
-
-
-@contextmanager
-def _resolve_db_session(db_override):
-    """使用测试覆写的 get_db 或生产 session_scope 提供短生命期会话。"""
-    if db_override is None:
-        with session_scope() as db:
-            yield db
-        return
-
-    provided = db_override()
-    if not inspect.isgenerator(provided):
-        try:
-            yield provided
-        except Exception:
-            provided.rollback()
-            raise
-        return
-
-    try:
-        db = next(provided)
-    except StopIteration as exc:
-        raise RuntimeError("get_db override yielded no session") from exc
-    try:
-        yield db
-    except BaseException as exc:
-        try:
-            db.rollback()
-        except Exception:
-            pass
-        try:
-            provided.throw(exc)
-        except StopIteration:
-            return
-        raise
-    else:
-        try:
-            next(provided)
-        except StopIteration:
-            pass
-    finally:
-        provided.close()
-
-
-async def _run_db(db_override, fn, *args):
+async def _run_db(fn, *args):
     """在工作线程的短生命期 DB 会话中执行同步数据库操作。"""
     def _call():
-        with _resolve_db_session(db_override) as db:
+        with session_scope() as db:
             return fn(db, *args)
 
     return await anyio.to_thread.run_sync(_call)
@@ -219,7 +169,6 @@ async def resolve_url(
 
     # Usage tracking context
     start_time = time.monotonic()
-    db_override = _get_db_override(http_request)
     log_data = {
         "platform": None,
         "video_id": None,
@@ -283,7 +232,6 @@ async def resolve_url(
         # Step 3: Check cache（仅在已知 video_id 时；hybrid / by_url 兜底要解析后才拿到 id）
         if not use_hybrid and video_id and not request.force_refresh:
             cached_info, cached_translation = await _run_db(
-                db_override,
                 lambda db: CacheService(db).get_cached_video(
                     platform, video_id, request.download_mode, cache_quality
                 ),
@@ -312,7 +260,6 @@ async def resolve_url(
                         if translated_desc:
                             try:
                                 await _run_db(
-                                    db_override,
                                     lambda db: CacheService(db).update_translated_desc(
                                         platform,
                                         video_id,
@@ -373,7 +320,6 @@ async def resolve_url(
 
         # Step 6: Cache result
         await _run_db(
-            db_override,
             lambda db: CacheService(db).cache_video(
                 platform,
                 video_id,
@@ -414,7 +360,7 @@ async def resolve_url(
         # Write usage log (never blocks response)
         duration_ms = int((time.monotonic() - start_time) * 1000)
         try:
-            await _run_db(db_override, _insert_usage_log, log_data, duration_ms)
+            await _run_db(_insert_usage_log, log_data, duration_ms)
         except Exception as log_err:
             logger.warning(f"Failed to write usage log: {log_err}")
 
