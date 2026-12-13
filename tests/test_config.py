@@ -67,6 +67,7 @@ def test_positive_int_settings_reject_non_positive_values(field_name, bad_value)
         "http://-bad.example.com",
         "http://bad-.example.com",
         "https://exa mple.com",
+        "http://example.com../",
     ],
 )
 def test_public_base_url_rejects_illegal_authority(bad_value):
@@ -85,6 +86,11 @@ def test_public_base_url_rejects_illegal_authority(bad_value):
         ("http://127.0.0.1:8080/", "http://127.0.0.1:8080"),
         ("HTTPS://Media.Example.Org/", "https://media.example.org"),
         ("http://localhost:8000/", "http://localhost:8000"),
+        ("https://example.com./", "https://example.com"),
+        ("http://1-2:8000/", "http://1-2:8000"),
+        ("http://media.1-2/", "http://media.1-2"),
+        ("http://example.com:08080", "http://example.com:8080"),
+        ("https://[::1]:08080/", "https://[::1]:8080"),
     ],
 )
 def test_public_base_url_normalizes_valid_values(raw_value, expected):

@@ -59,20 +59,57 @@ def _validate_public_base_url(value) -> str:
     if ip is not None:
         host_part = f"[{hostname}]" if ip.version == 6 else hostname
     else:
-        if len(hostname) > 253:
+        dns_host = hostname
+        if len(dns_host) > 1 and dns_host.endswith(".") and not dns_host.endswith(".."):
+            dns_host = dns_host[:-1]
+        if len(dns_host) > 253:
             raise ValueError("PUBLIC_BASE_URL host is too long")
-        labels = hostname.split(".")
+        labels = dns_host.split(".")
         for label in labels:
             if not 1 <= len(label) <= 63 or not re.fullmatch(r"[A-Za-z0-9-]+", label):
                 raise ValueError("PUBLIC_BASE_URL host is not a valid DNS name")
             if label.startswith("-") or label.endswith("-"):
                 raise ValueError("PUBLIC_BASE_URL host label must not start or end with '-'")
-        if not any(ch.isalpha() for ch in labels[-1]):
+        if labels[-1].isdigit():
             raise ValueError("PUBLIC_BASE_URL host must not be all-numeric / have a numeric TLD")
-        host_part = hostname
-    port_part = f":{port}" if port is not None else ""
-    if parsed.netloc.lower() != f"{host_part}{port_part}".lower():
+        host_part = dns_host
+    # 从原始 netloc 拆出 host 与可选 raw_port（IPv6 取 ']' 之后），不直接比对规范化端口字符串，
+    # 以免误拒带前导零的有效端口（如 :08080）；空端口在此拒绝。
+    netloc = parsed.netloc
+    if netloc.startswith("["):
+        closing = netloc.find("]")
+        if closing == -1:
+            raise ValueError("PUBLIC_BASE_URL authority is malformed")
+        raw_host = netloc[: closing + 1]
+        rest = netloc[closing + 1 :]
+        if rest == "":
+            raw_port = None
+        elif rest.startswith(":"):
+            raw_port = rest[1:]
+        else:
+            raise ValueError("PUBLIC_BASE_URL authority is malformed")
+    elif ":" in netloc:
+        raw_host, raw_port = netloc.split(":", 1)
+    else:
+        raw_host, raw_port = netloc, None
+    if raw_port is not None:
+        if (
+            not raw_port
+            or not raw_port.isascii()
+            or not raw_port.isdigit()
+            or not 1 <= int(raw_port) <= 65535
+        ):
+            raise ValueError("PUBLIC_BASE_URL port must be non-empty digits in 1..65535")
+    raw_host_norm = raw_host.lower()
+    if (
+        len(raw_host_norm) > 1
+        and raw_host_norm.endswith(".")
+        and not raw_host_norm.endswith("..")
+    ):
+        raw_host_norm = raw_host_norm[:-1]
+    if raw_host_norm != host_part.lower():
         raise ValueError("PUBLIC_BASE_URL authority is malformed")
+    port_part = f":{port}" if port is not None else ""
     return f"{scheme}://{host_part}{port_part}"
 
 
