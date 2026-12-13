@@ -75,7 +75,7 @@ class CacheStats(BaseModel):
 
 
 @router.get("/stats/overview", response_model=StatsOverview)
-async def stats_overview(
+def stats_overview(
     period: str = Query("7d", pattern="^(24h|7d|30d)$"),
     db: Session = Depends(get_db),
 ):
@@ -149,7 +149,7 @@ async def stats_overview(
 
 
 @router.get("/stats/recent", response_model=list[RecentRequest])
-async def stats_recent(
+def stats_recent(
     limit: int = Query(20, ge=1, le=100),
     db: Session = Depends(get_db),
 ):
@@ -181,7 +181,7 @@ async def stats_recent(
 
 
 @router.get("/stats/provider-health", response_model=list[ProviderHealth])
-async def provider_health(db: Session = Depends(get_db)):
+def provider_health(db: Session = Depends(get_db)):
     """Get provider health status based on recent usage data."""
     try:
         # Look at last 1 hour of non-cache-hit requests
@@ -237,7 +237,7 @@ async def provider_health(db: Session = Depends(get_db)):
 
 
 @router.get("/cache/stats", response_model=CacheStats)
-async def cache_stats(db: Session = Depends(get_db)):
+def cache_stats(db: Session = Depends(get_db)):
     """Get cache statistics."""
     try:
         now = datetime.now(timezone.utc)
@@ -262,7 +262,7 @@ async def cache_stats(db: Session = Depends(get_db)):
 
 
 @router.post("/cache/clear-expired")
-async def clear_expired_cache(db: Session = Depends(get_db)):
+def clear_expired_cache(db: Session = Depends(get_db)):
     """Clear all expired cache entries."""
     try:
         cache_service = CacheService(db)
@@ -274,7 +274,7 @@ async def clear_expired_cache(db: Session = Depends(get_db)):
 
 
 @router.delete("/cache/{platform}/{video_id}")
-async def delete_cache_entry(
+def delete_cache_entry(
     platform: str, video_id: str, db: Session = Depends(get_db)
 ):
     """Delete a specific cache entry."""
