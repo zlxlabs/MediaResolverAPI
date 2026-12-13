@@ -256,13 +256,13 @@ class CacheService:
             # ProviderAttempt 按 24h 清理（#100）：远大于 1h 统计窗口，
             # 防表无限增长又不误删窗口内记录；时间用 UTC naive 与落库口径一致。
             attempts_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24)
-            stale_attempts = self.db.query(ProviderAttempt).filter(
+            expired_attempts = self.db.query(ProviderAttempt).filter(
                 ProviderAttempt.created_at < attempts_cutoff
             ).delete(synchronize_session=False)
-            if stale_attempts:
-                logger.info(f"清理了{stale_attempts}条过期 provider 尝试记录")
+            if expired_attempts:
+                logger.info(f"清理了{expired_attempts}条过期 provider 尝试记录")
 
-            if count > 0:
+            if count > 0 or expired_attempts > 0:
                 self.db.commit()
                 logger.info(f"清理了{count}条过期缓存记录")
 

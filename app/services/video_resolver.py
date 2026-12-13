@@ -41,7 +41,10 @@ def record_provider_attempt(provider: str, success: bool) -> None:
         db.commit()
     except Exception as exc:
         if db is not None:
-            db.rollback()
+            try:
+                db.rollback()
+            except Exception:
+                pass
         logger.warning(
             "PROVIDER-ATTEMPT-WRITE-FAILED provider={} success={} err_type={}: {}",
             provider,
@@ -51,12 +54,18 @@ def record_provider_attempt(provider: str, success: bool) -> None:
         )
     finally:
         if db is not None:
-            db.close()
+            try:
+                db.close()
+            except Exception:
+                pass
 
 
 class VideoResolverError(Exception):
-    """视频解析错误"""
-    pass
+    """视频解析错误；last_provider 为最后一次尝试的 provider（供 UsageLog 落 provider）。"""
+
+    def __init__(self, message, *, last_provider: Optional[str] = None):
+        super().__init__(message)
+        self.last_provider = last_provider
 
 
 AUDIO_COBALT_PLATFORMS = frozenset(
@@ -329,7 +338,8 @@ class VideoResolver:
                 await anyio.to_thread.run_sync(record_provider_attempt, provider_name, False)
                 raise VideoResolverError(
                     f"Video unavailable (terminal) for platform '{platform}', "
-                    f"video_id '{video_id}': {str(e)}"
+                    f"video_id '{video_id}': {str(e)}",
+                    last_provider=provider_name,
                 )
 
             except (VideoNotFoundError, ProviderError) as e:
@@ -386,7 +396,8 @@ class VideoResolver:
 
         raise VideoResolverError(
             f"All providers failed for platform '{platform}', video_id '{video_id}'. "
-            f"Errors: [{error_details}]"
+            f"Errors: [{error_details}]",
+            last_provider=resolution_log["attempts"][-1]["provider"] if resolution_log["attempts"] else None,
         )
 
     def _adapt_data(

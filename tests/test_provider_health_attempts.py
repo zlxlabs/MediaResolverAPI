@@ -142,6 +142,86 @@ def test_record_attempt_write_failure_warns_and_does_not_raise(monkeypatch):
     assert any("PROVIDER-ATTEMPT-WRITE-FAILED" in m for m in messages)
 
 
+def test_failed_resolve_writes_usage_log_with_last_provider(authed_client, db, monkeypatch):
+    # #116 finding1：mock TikHub 失败无兜底 → UsageLog 新行 provider=tikhub, success=False
+    import app.api.resolve as resolve_mod
+
+    r = _resolver_with_chain(monkeypatch, [FakeProvider("tikhub", ProviderError("down"))])
+    monkeypatch.setattr(resolve_mod, "get_video_resolver", lambda: r)
+    resp = authed_client.post(
+        "/api/resolve",
+        json={"url": "https://www.tiktok.com/@author/video/7592102779420115355", "translate": False},
+    )
+    assert resp.status_code == 200 and resp.json()["success"] is False
+    logs = db.query(UsageLog).all()
+    assert len(logs) == 1
+    assert logs[0].provider == "tikhub"
+    assert logs[0].success is False
+    # ProviderAttempt 亦有 tikhub 失败行
+    assert db.query(ProviderAttempt).filter_by(provider="tikhub", success=False).count() >= 1
+
+
+def test_provider_health_merges_preupgrade_usage_history_no_double_count(authed_client, db):
+    # #116 finding2：升级前 1h 内 UsageLog 历史 + 升级后首条新尝试合并，不丢不双计
+    now = datetime.utcnow()
+    # 历史：40min 前 1 成功、20min 前 1 失败（均早于首条尝试）
+    db.add_all([
+        UsageLog(platform="tiktok", video_id="old1", provider="tikhub", cache_hit=False,
+                 success=True, duration_ms=100, created_at=now - timedelta(minutes=40)),
+        UsageLog(platform="tiktok", video_id="old2", provider="tikhub", cache_hit=False,
+                 success=False, duration_ms=100, created_at=now - timedelta(minutes=20)),
+        # 早于窗口（61min 前）不应计入
+        UsageLog(platform="tiktok", video_id="old3", provider="tikhub", cache_hit=False,
+                 success=True, duration_ms=100, created_at=now - timedelta(minutes=61)),
+    ])
+    # 升级后首条尝试：10min 前 tikhub 成功；其后 5min 前一条 UsageLog 不在历史上区间（防双计）
+    db.add(ProviderAttempt(provider="tikhub", success=True, created_at=now - timedelta(minutes=10)))
+    db.add(UsageLog(platform="tiktok", video_id="late", provider="tikhub", cache_hit=False,
+                     success=True, duration_ms=100, created_at=now - timedelta(minutes=5)))
+    db.commit()
+    health = _health(authed_client)
+    assert health["tikhub"]["total_calls"] == 3  # 2 历史 + 1 尝试（晚于首条的 UsageLog 不叠加）
+    assert health["tikhub"]["successful_calls"] == 2
+    assert health["tikhub"]["failed_calls"] == 1
+
+
+def test_clear_expired_commits_when_only_stale_attempts(db):
+    # #116 finding3：无过期缓存、仅过期 ProviderAttempt 时也 commit 生效
+    from app.core import database
+
+    db.add(ProviderAttempt(provider="cobalt", success=False,
+             created_at=datetime.utcnow() - timedelta(hours=25)))
+    db.commit()
+    assert CacheService(db).clear_expired_cache() == 0  # 返回仍只计缓存条数
+    db.rollback()  # 未提交的删除会被回滚撤销；已提交则不回滚（锁死 commit）
+    fresh = database.SessionLocal()
+    try:
+        assert fresh.query(ProviderAttempt).filter_by(provider="cobalt").count() == 0
+    finally:
+        fresh.close()
+
+
+def test_record_attempt_cleanup_errors_do_not_escape(monkeypatch):
+    # #116 finding4：rollback/close 抛错绝不逃逸 fail-open
+    import app.services.video_resolver as vr
+
+    class BadSession:
+        def add(self, obj):
+            pass
+
+        def commit(self):
+            raise RuntimeError("commit boom")
+
+        def rollback(self):
+            raise RuntimeError("rollback boom")
+
+        def close(self):
+            raise RuntimeError("close boom")
+
+    monkeypatch.setattr(vr.database, "SessionLocal", lambda: BadSession())
+    record_provider_attempt("tikhub", False)  # 不抛即通过
+
+
 def test_provider_health_fallback_to_usage_log_without_attempts(authed_client, db):
     # ProviderAttempt 无记录时回退 UsageLog（兼容历史落库）
     db.add(UsageLog(platform="tiktok", video_id="v1", provider="tikhub",

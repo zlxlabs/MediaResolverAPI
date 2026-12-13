@@ -187,6 +187,8 @@ def provider_health(db: Session = Depends(get_db)):
 
     优先用 ProviderAttempt（每次尝试一行，含兜底前失败）真实统计；无尝试
     记录的 provider 回退 UsageLog（cache_hit==False）兼容历史落库。
+    升级首小时内，窗口内最早尝试之前的 UsageLog 历史样本与尝试计数合并，
+    避免首条新尝试后升级前样本突然消失（且不双计）。
     avg_duration_ms 沿用 UsageLog 口径。
     """
     try:
@@ -204,13 +206,14 @@ def provider_health(db: Session = Depends(get_db)):
                 sa_func.sum(sa_case((ProviderAttempt.success == True, 1), else_=0)).label(
                     "successful"
                 ),
+                sa_func.min(ProviderAttempt.created_at).label("first_attempt_at"),
             )
             .filter(ProviderAttempt.created_at >= attempts_cutoff)
             .group_by(ProviderAttempt.provider)
             .all()
         )
         attempts = {
-            row[0]: (row[1] or 0, int(row[2] or 0)) for row in attempt_rows
+            row[0]: (row[1] or 0, int(row[2] or 0), row[3]) for row in attempt_rows
         }
 
         # UsageLog 出现的 provider（最近 1 小时，非缓存命中）并入名单
@@ -232,7 +235,18 @@ def provider_health(db: Session = Depends(get_db)):
 
         for provider_name in providers:
             if provider_name in attempts:
-                total, success = attempts[provider_name]
+                total, success, first_attempt_at = attempts[provider_name]
+                # 升级首小时：最早尝试之前的 UsageLog 历史（[cutoff, first_attempt_at)）合并进来，
+                # 与尝试计数时间上不重叠，故不双计。时间用 naive cutoff 与落库口径一致。
+                if first_attempt_at is not None and attempts_cutoff < first_attempt_at:
+                    hist = db.query(UsageLog).filter(
+                        UsageLog.created_at >= attempts_cutoff,
+                        UsageLog.created_at < first_attempt_at,
+                        UsageLog.provider == provider_name,
+                        UsageLog.cache_hit == False,
+                    )
+                    total += hist.count()
+                    success += hist.filter(UsageLog.success == True).count()
             else:
                 base = db.query(UsageLog).filter(
                     UsageLog.created_at >= cutoff,
