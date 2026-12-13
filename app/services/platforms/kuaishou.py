@@ -6,7 +6,6 @@ from typing import Optional, Dict, Any
 from loguru import logger
 
 from .base import BasePlatformService, VideoInfo
-from ...utils.http_client import HTTPClient
 
 
 class KuaishouService(BasePlatformService):
@@ -17,35 +16,6 @@ class KuaishouService(BasePlatformService):
     def __init__(self, api_key: str, api_base: str):
         super().__init__(api_key, api_base)
         self.endpoint = f"{api_base}/api/v1/kuaishou/web/fetch_one_video_v2"
-
-    async def get_video_info(self, video_id: str) -> Optional[VideoInfo]:
-        """
-        获取快手视频信息
-
-        Args:
-            video_id: 快手视频ID (photo_id)
-
-        Returns:
-            Optional[VideoInfo]: 视频信息对象
-        """
-        try:
-            async with HTTPClient() as client:
-                response = await client.get(
-                    self.endpoint,
-                    params={"photo_id": video_id},
-                    headers={"Authorization": f"Bearer {self.api_key}"}
-                )
-
-                if response.status_code == 200:
-                    data = response.json()
-                    return self._parse_response(data)
-                else:
-                    logger.error(f"快手API请求失败: {response.status_code} - {response.text}")
-                    return None
-
-        except Exception as e:
-            logger.error(f"获取快手视频信息失败: {e}")
-            return None
 
     @staticmethod
     def _extract_photo(response_data: Dict[str, Any]) -> Optional[Dict[str, Any]]:

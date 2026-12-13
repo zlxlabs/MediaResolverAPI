@@ -96,19 +96,6 @@ class BasePlatformService(ABC):
         self.api_base = api_base
 
     @abstractmethod
-    async def get_video_info(self, video_id: str) -> Optional[VideoInfo]:
-        """
-        获取视频信息的抽象方法
-
-        Args:
-            video_id: 视频ID
-
-        Returns:
-            Optional[VideoInfo]: 视频信息对象，获取失败返回None
-        """
-        pass
-
-    @abstractmethod
     def _parse_response(self, response_data: Dict[str, Any]) -> Optional[VideoInfo]:
         """
         解析API响应数据的抽象方法

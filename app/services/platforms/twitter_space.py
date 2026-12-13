@@ -28,10 +28,6 @@ class TwitterSpaceService(BasePlatformService):
     本类只做 JSON → VideoInfo 映射。
     """
 
-    async def get_video_info(self, video_id: str) -> Optional[VideoInfo]:
-        """提取走 provider 链，本方法不拉数据。"""
-        return None
-
     def _parse_response(
         self, response_data: Dict[str, Any], quality: Optional[str] = None
     ) -> Optional[VideoInfo]:

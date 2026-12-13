@@ -12,10 +12,6 @@ from .base import BasePlatformService, VideoInfo
 class TwitterService(BasePlatformService):
     """Parse TikHub's public X/Twitter tweet detail response."""
 
-    async def get_video_info(self, video_id: str) -> Optional[VideoInfo]:
-        """Twitter data is fetched by TikHubProvider; use the provider chain."""
-        return None
-
     def _parse_response(
         self, response_data: Dict[str, Any], quality: Optional[str] = None
     ) -> Optional[VideoInfo]:

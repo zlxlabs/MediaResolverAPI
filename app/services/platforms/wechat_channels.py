@@ -53,16 +53,6 @@ def _redact_raw_data(payload: Any) -> Any:
 class WechatChannelsService(BasePlatformService):
     """微信视频号平台服务类（仅解析；取数见 TikHubProvider._fetch_wechat_channels）。"""
 
-    async def get_video_info(self, video_id: str) -> Optional[VideoInfo]:
-        """
-        已废弃：视频号取数由 TikHubProvider._fetch_wechat_channels 负责。
-
-        保留以满足 BasePlatformService 抽象接口；调用方应走 provider 链。
-        """
-        raise NotImplementedError(
-            "视频号取数已迁移到 TikHubProvider._fetch_wechat_channels"
-        )
-
     @staticmethod
     def extract_data(response_data: dict) -> dict | None:
         """

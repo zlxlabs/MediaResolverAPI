@@ -26,8 +26,6 @@ class Settings(BaseSettings):
     # 镜像构建时由 build-arg 注入，用于 /health 可观测与故障对账
     GIT_SHA: str = "unknown"
     DEBUG: bool = False
-    HOST: str = "0.0.0.0"
-    PORT: int = 8000
     # 对外公开基址。留空则 API 层用当前请求的 Host 推导；仅在反代未透传正确 Host 时才需要设置。
     PUBLIC_BASE_URL: str = ""
 
@@ -61,17 +59,9 @@ class Settings(BaseSettings):
     # TikHub API
     TIKHUB_API_BASE: str = "https://api.tikhub.io"
     TIKHUB_API_KEY: str = ""
-    TIKHUB_RATE_LIMIT: int = 10
-
-    # TikTok fallback API region list (comma-separated, ordered by priority)
-    # When the primary API (fetch_one_video) fails, these regions will be tried
-    # sequentially with the fetch_one_video_v3 endpoint
-    TIKTOK_FALLBACK_REGIONS: str = "SA,US,JP"
 
     # Cobalt API
     COBALT_API_BASE: str = ""
-    COBALT_ENABLED: bool = True
-    COBALT_TIMEOUT_SECONDS: int = 60
 
     # Just One API（按次计费备源，TikHub/Cobalt 失败后才触发）。
     # token 留空 = 整源不存在：默认链与 PROVIDER_PRIORITY 覆盖链上都不出现，不发请求。
