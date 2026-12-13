@@ -8,8 +8,19 @@ import importlib.metadata
 import os
 from pathlib import Path
 from typing import ClassVar, List, Optional
-from pydantic import Field, field_validator
+from urllib.parse import urlparse
+
+from pydantic import (
+    AnyHttpUrl,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+)
 from pydantic_settings import BaseSettings
+
+
+_PUBLIC_BASE_URL_ADAPTER = TypeAdapter(AnyHttpUrl)
 
 
 def _dist_version() -> str:
@@ -26,8 +37,52 @@ class Settings(BaseSettings):
     # 镜像构建时由 build-arg 注入，用于 /health 可观测与故障对账
     GIT_SHA: str = "unknown"
     DEBUG: bool = False
-    # 对外公开基址。留空则 API 层用当前请求的 Host 推导；仅在反代未透传正确 Host 时才需要设置。
+    # 对外公开基址。生产必填显式 URL；本地开发显式填 "auto" 按请求 Host 推导；留空仅允许构造 Settings，lifespan 拒启。
     PUBLIC_BASE_URL: str = ""
+
+    @field_validator("PUBLIC_BASE_URL", mode="before")
+    @classmethod
+    def _validate_public_base_url(cls, value):
+        if value is None:
+            return ""
+        if not isinstance(value, str):
+            return value
+        text = value.strip()
+        if text == "":
+            return ""
+        if text.lower() == "auto":
+            return "auto"
+        if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in text):
+            raise ValueError("PUBLIC_BASE_URL must not contain whitespace or control characters")
+        if "@" in text:
+            raise ValueError("PUBLIC_BASE_URL must not contain userinfo ('@')")
+        if ";" in text:
+            raise ValueError("PUBLIC_BASE_URL must not contain ';'")
+        try:
+            u = _PUBLIC_BASE_URL_ADAPTER.validate_python(text)
+        except ValidationError as exc:
+            raise ValueError(f"PUBLIC_BASE_URL is not a valid http(s) URL: {exc}") from exc
+        if u.scheme not in ("http", "https"):
+            raise ValueError("PUBLIC_BASE_URL scheme must be http or https")
+        if u.path not in (None, "", "/"):
+            raise ValueError("PUBLIC_BASE_URL must not contain a path")
+        if u.query is not None:
+            raise ValueError("PUBLIC_BASE_URL must not contain a query")
+        if u.fragment is not None:
+            raise ValueError("PUBLIC_BASE_URL must not contain a fragment")
+        parsed = urlparse(text)
+        netloc = parsed.netloc
+        if netloc.startswith("["):
+            idx = netloc.find("]")
+            rest = netloc[idx + 1:] if idx != -1 else ""
+            if rest == ":":
+                raise ValueError("PUBLIC_BASE_URL must not contain an empty port")
+        elif ":" in netloc and netloc.rsplit(":", 1)[1] == "":
+            raise ValueError("PUBLIC_BASE_URL must not contain an empty port")
+        hostname = parsed.hostname or ""
+        if ":" not in hostname and hostname.lower() != (u.host or "").lower():
+            raise ValueError("PUBLIC_BASE_URL host must not be a non-canonical numeric IPv4 alias")
+        return str(u).rstrip("/")
 
     # Database
     DATABASE_URL: str = "sqlite:///./data/media_resolver.db"

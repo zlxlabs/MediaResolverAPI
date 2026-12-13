@@ -45,6 +45,51 @@ def test_positive_int_settings_reject_non_positive_values(field_name, bad_value)
         Settings(_env_file=None, **{field_name: bad_value})
 
 
+@pytest.mark.parametrize(
+    "bad_value",
+    [
+        "http://12345",
+        "http://0x7f000001",
+        "http://0177.0.0.1",
+        "http://@example.com",
+        "http://user:pass@example.com",
+        "http://example.com?",
+        "http://example.com#",
+        "http://example.com;p",
+        "http://example.com/;",
+        "http://example.com:",
+        "http://bad host:8080",
+        "https://example.com/path",
+        "ftp://example.com",
+        "http://example.com?x=1",
+        "http://example.com#frag",
+    ],
+)
+def test_public_base_url_rejects_invalid(bad_value):
+    with pytest.raises(ValidationError):
+        Settings(_env_file=None, PUBLIC_BASE_URL=bad_value)
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("https://media.example.org/", "https://media.example.org"),
+        ("https://example.com./", "https://example.com."),
+        ("http://1-2:8000", "http://1-2:8000"),
+        ("http://example.com:08080", "http://example.com:8080"),
+        ("https://[::1]:8443/", "https://[::1]:8443"),
+        ("AUTO", "auto"),
+        ("auto", "auto"),
+        ("", ""),
+        ("   ", ""),
+        (None, ""),
+    ],
+)
+def test_public_base_url_normalizes_valid(raw, expected):
+    loaded = Settings(_env_file=None, PUBLIC_BASE_URL=raw)
+    assert loaded.PUBLIC_BASE_URL == expected
+
+
 def test_positive_int_settings_accept_minimum_one():
     loaded = Settings(
         _env_file=None,
