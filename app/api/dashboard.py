@@ -11,12 +11,13 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from loguru import logger
+from sqlalchemy import case as sa_case
 from sqlalchemy import func as sa_func
 from sqlalchemy.orm import Session
 
 from .deps import verify_api_key
 from ..core.config import settings
-from ..core.database import get_db
+from ..core.database import ProviderAttempt, get_db
 from ..models.usage_log import UsageLog
 from ..models.video_cache import VideoCache
 from ..services.cache import CacheService
@@ -182,22 +183,64 @@ def stats_recent(
 
 @router.get("/stats/provider-health", response_model=list[ProviderHealth])
 def provider_health(db: Session = Depends(get_db)):
-    """Get provider health status based on recent usage data."""
-    try:
-        # Look at last 1 hour of non-cache-hit requests
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+    """Get provider health status based on recent provider attempts (#100).
 
-        providers = ["tikhub", "cobalt"]
+    优先用 ProviderAttempt（每次尝试一行，含兜底前失败）真实统计；无尝试
+    记录的 provider 回退 UsageLog（cache_hit==False）兼容历史落库。
+    avg_duration_ms 沿用 UsageLog 口径。
+    """
+    try:
+        # UsageLog 沿用 aware cutoff（既有口径不变）；ProviderAttempt 落库为
+        # UTC naive（与 UsageLog server_default 一致），故用 naive cutoff。
+        cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+        attempts_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1)
+        default_providers = ["tikhub", "cobalt", "justoneapi", "ytdlp"]
+
+        # ProviderAttempt 按 provider 聚合（最近 1 小时）
+        attempt_rows = (
+            db.query(
+                ProviderAttempt.provider,
+                sa_func.count().label("total"),
+                sa_func.sum(sa_case((ProviderAttempt.success == True, 1), else_=0)).label(
+                    "successful"
+                ),
+            )
+            .filter(ProviderAttempt.created_at >= attempts_cutoff)
+            .group_by(ProviderAttempt.provider)
+            .all()
+        )
+        attempts = {
+            row[0]: (row[1] or 0, int(row[2] or 0)) for row in attempt_rows
+        }
+
+        # UsageLog 出现的 provider（最近 1 小时，非缓存命中）并入名单
+        usage_providers = [
+            row[0]
+            for row in db.query(UsageLog.provider)
+            .filter(
+                UsageLog.created_at >= cutoff,
+                UsageLog.provider.isnot(None),
+                UsageLog.cache_hit == False,
+            )
+            .distinct()
+            .all()
+        ]
+
+        # 动态名单：默认四源 ∪ 尝试表 ∪ 用量表，保序去重
+        providers = list(dict.fromkeys([*default_providers, *attempts, *usage_providers]))
         results = []
 
         for provider_name in providers:
-            base = db.query(UsageLog).filter(
-                UsageLog.created_at >= cutoff,
-                UsageLog.provider == provider_name,
-                UsageLog.cache_hit == False,
-            )
-            total = base.count()
-            success = base.filter(UsageLog.success == True).count()
+            if provider_name in attempts:
+                total, success = attempts[provider_name]
+            else:
+                base = db.query(UsageLog).filter(
+                    UsageLog.created_at >= cutoff,
+                    UsageLog.provider == provider_name,
+                    UsageLog.cache_hit == False,
+                )
+                total = base.count()
+                success = base.filter(UsageLog.success == True).count()
             avg_dur = (
                 db.query(sa_func.avg(UsageLog.duration_ms))
                 .filter(

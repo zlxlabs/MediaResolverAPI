@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 from loguru import logger
 
+from ..core.database import ProviderAttempt
 from ..models.video_cache import VideoCache
 from .platforms.base import VideoInfo
 from ..core.config import settings
@@ -250,7 +251,16 @@ class CacheService:
             current_time = datetime.now(timezone.utc)
             count = self.db.query(VideoCache).filter(
                 VideoCache.expires_at < current_time
-            ).delete()
+            ).delete(synchronize_session=False)
+
+            # ProviderAttempt 按 24h 清理（#100）：远大于 1h 统计窗口，
+            # 防表无限增长又不误删窗口内记录；时间用 UTC naive 与落库口径一致。
+            attempts_cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=24)
+            stale_attempts = self.db.query(ProviderAttempt).filter(
+                ProviderAttempt.created_at < attempts_cutoff
+            ).delete(synchronize_session=False)
+            if stale_attempts:
+                logger.info(f"清理了{stale_attempts}条过期 provider 尝试记录")
 
             if count > 0:
                 self.db.commit()

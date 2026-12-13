@@ -5,6 +5,8 @@
 """
 
 from typing import List, Dict, Optional, Tuple
+
+import anyio
 from loguru import logger
 
 from .providers import (
@@ -22,7 +24,34 @@ from .adapters import TikHubAdapter, CobaltAdapter
 from .adapters.justoneapi_adapter import JustOneApiAdapter
 from .platforms.base import VideoInfo
 from .platforms.twitter_space import TwitterSpaceService
+from ..core import database
 from ..core.config import settings
+
+
+def record_provider_attempt(provider: str, success: bool) -> None:
+    """短事务写入一行 ProviderAttempt（#100）；best-effort，失败仅记 warning。
+
+    通过 database.SessionLocal() 动态读取会话工厂，兼容测试换库；
+    在工作线程执行（调用方 anyio.to_thread.run_sync），不阻塞事件循环。
+    """
+    db = None
+    try:
+        db = database.SessionLocal()
+        db.add(database.ProviderAttempt(provider=provider, success=success))
+        db.commit()
+    except Exception as exc:
+        if db is not None:
+            db.rollback()
+        logger.warning(
+            "PROVIDER-ATTEMPT-WRITE-FAILED provider={} success={} err_type={}: {}",
+            provider,
+            success,
+            type(exc).__name__,
+            exc,
+        )
+    finally:
+        if db is not None:
+            db.close()
 
 
 class VideoResolverError(Exception):
@@ -278,6 +307,7 @@ class VideoResolver:
                     "success": True,
                     "error": None
                 })
+                await anyio.to_thread.run_sync(record_provider_attempt, provider_name, True)
 
                 # 记录完整的解析日志（用于分析和优化）
                 logger.debug(f"Resolution log: {resolution_log}")
@@ -296,6 +326,7 @@ class VideoResolver:
                     "success": False,
                     "error": f"terminal: {str(e)}",
                 })
+                await anyio.to_thread.run_sync(record_provider_attempt, provider_name, False)
                 raise VideoResolverError(
                     f"Video unavailable (terminal) for platform '{platform}', "
                     f"video_id '{video_id}': {str(e)}"
@@ -315,6 +346,7 @@ class VideoResolver:
                     "success": False,
                     "error": str(e)
                 })
+                await anyio.to_thread.run_sync(record_provider_attempt, provider_name, False)
 
                 continue  # 尝试下一个提供者
 
@@ -333,6 +365,7 @@ class VideoResolver:
                     "success": False,
                     "error": f"Unexpected error: {str(e)}"
                 })
+                await anyio.to_thread.run_sync(record_provider_attempt, provider_name, False)
 
                 continue
 

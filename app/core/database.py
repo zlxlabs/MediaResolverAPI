@@ -5,9 +5,10 @@
 from contextlib import contextmanager
 import sqlite3
 
-from sqlalchemy import create_engine, event
+from sqlalchemy import Boolean, Column, DateTime, Integer, String, create_engine, event
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
+from sqlalchemy.sql import func
 
 from .config import settings
 
@@ -47,6 +48,23 @@ SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
 # 数据库模型基类
 Base = declarative_base()
+
+
+class ProviderAttempt(Base):
+    """每次 provider 尝试的独立计数行（#100）。
+
+    与 UsageLog（一请求一行）分离：兜底前的失败、各 provider 的尝试次数
+    只落这里，不污染 stats/overview 的 total_requests 口径。由 init_db()
+    的 create_all() 幂等建表；created_at 与 UsageLog 同为 UTC naive，
+    使统计窗口的时间比较在 SQLite 上一致。
+    """
+
+    __tablename__ = "provider_attempts"
+
+    id = Column(Integer, primary_key=True, autoincrement=True)
+    provider = Column(String(50), index=True, nullable=False)
+    success = Column(Boolean, nullable=False)
+    created_at = Column(DateTime, index=True, nullable=False, server_default=func.now())
 
 
 def get_db():
