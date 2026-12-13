@@ -312,12 +312,12 @@ class VideoResolver:
 
             except Exception as e:
                 # Unexpected error, log but continue to try next provider
-                # Escape braces in error message to prevent loguru format issues
-                error_str = str(e).replace("{", "{{").replace("}", "}}")
-                logger.error(
-                    f"Unexpected error with {provider_name}: {error_str} "
-                    f"[platform={platform}, video_id={video_id}]",
-                    exc_info=True
+                logger.opt(exception=e).error(
+                    "Unexpected error with {}: {} [platform={}, video_id={}]",
+                    provider_name,
+                    e,
+                    platform,
+                    video_id,
                 )
 
                 resolution_log["attempts"].append({
@@ -409,10 +409,12 @@ class VideoResolver:
                 return None
 
         except Exception as e:
-            logger.error(
-                f"Failed to adapt data from {provider_name}: {e}",
+            logger.opt(exception=e).error(
+                "Failed to adapt data from {}: {}",
+                provider_name,
+                e,
                 platform=platform,
-                video_id=video_id
+                video_id=video_id,
             )
             return None
 

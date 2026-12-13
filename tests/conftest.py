@@ -18,27 +18,30 @@ from app.core.config import settings
 from app.models.video_cache import VideoCache  # noqa: F401
 from app.models.usage_log import UsageLog  # noqa: F401
 
-from app.main import app
-
 # In-memory SQLite with shared cache so all sessions see the same data
 _engine = create_engine(
     "sqlite://",
     connect_args={"check_same_thread": False},
     poolclass=StaticPool,
 )
+_TestingSessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=_engine)
+
+# 在导入 app.main 前将 database.engine / SessionLocal 切向内存测试库，
+# 避免任何模块导入期或 lifespan（init_db / _cleanup_expired_data）触碰本地开发库。
+database.engine = _engine
+database.SessionLocal = _TestingSessionLocal
+
+from app.main import app
 
 
 @pytest.fixture(autouse=True)
 def setup_db(monkeypatch):
     """Create tables before each test, drop after."""
+    # 服务层与 lifespan（init_db / _cleanup_expired_data）都必须落在测试库上：
+    # 生产里 resolve 写缓存与 stream 读缓存是同一个库，测试里不对齐就会读不到或污染本地库。
+    monkeypatch.setattr(database, "engine", _engine)
+    monkeypatch.setattr(database, "SessionLocal", _TestingSessionLocal)
     Base.metadata.create_all(bind=_engine)
-    # 服务层自开的 SessionLocal 必须落在测试库上：生产里 resolve 写缓存与 stream
-    # 读缓存是同一个库，测试里 get_db 被 override 了，不对齐就读不到缓存行。
-    monkeypatch.setattr(
-        database,
-        "SessionLocal",
-        sessionmaker(autocommit=False, autoflush=False, bind=_engine),
-    )
     yield
     Base.metadata.drop_all(bind=_engine)
 
@@ -98,7 +101,7 @@ def reset_translation_service():
 @pytest.fixture()
 def db(setup_db):
     """Provide a test database session."""
-    session = sessionmaker(autocommit=False, autoflush=False, bind=_engine)()
+    session = _TestingSessionLocal()
     try:
         yield session
     finally:

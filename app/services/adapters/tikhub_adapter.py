@@ -115,9 +115,10 @@ class TikHubAdapter:
             return video_info
 
         except Exception as e:
-            logger.error(
-                f"Failed to adapt TikHub response: {e}",
+            logger.opt(exception=e).error(
+                "Failed to adapt TikHub response: {}",
+                e,
                 platform=platform,
-                video_id=video_id
+                video_id=video_id,
             )
             return None

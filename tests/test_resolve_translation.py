@@ -2,18 +2,20 @@
 
 import asyncio
 import json
+import sqlite3
 from datetime import datetime, timezone
 from functools import partial
 from unittest.mock import AsyncMock
 
 import httpx
 from loguru import logger
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import Base, get_db
 from app.main import app
+from app.models.usage_log import UsageLog
 from app.models.video_cache import VideoCache
 from app.services.cache import CacheService
 from app.services.platforms.base import VideoInfo
@@ -321,3 +323,66 @@ def test_late_translation_does_not_overwrite_refreshed_source(tmp_path, monkeypa
         engine.dispose()
 
     assert sum("CACHE-TRANSLATION-STALE-SKIP" in message for message in messages) == 1
+
+
+def test_cache_hit_translation_backfill_commit_failure_is_fail_open(
+    authed_client, db, monkeypatch
+):
+    import app.api.resolve as resolve_mod
+
+    info = _video_info()
+    db.add(
+        VideoCache(
+            platform="tiktok",
+            video_id=info.video_id,
+            video_data=info.to_dict(),
+            translated_desc=None,
+            provider="tikhub",
+            cached_at=datetime.now(timezone.utc),
+        )
+    )
+    db.commit()
+
+    class _CacheResolver:
+        async def resolve(self, **kwargs):
+            raise AssertionError("cache hit should not resolve video again")
+
+    monkeypatch.setattr(resolve_mod, "get_video_resolver", lambda: _CacheResolver())
+    monkeypatch.setattr(
+        resolve_mod,
+        "get_translation_service",
+        lambda: _SuccessfulTranslationStub(),
+    )
+
+    engine = db.get_bind()
+
+    def fail_backfill_update(conn, cursor, statement, parameters, context, executemany):
+        if "UPDATE video_cache" in statement:
+            raise sqlite3.OperationalError("simulated backfill commit failure")
+
+    warnings = []
+    sink = logger.add(warnings.append, level="WARNING", format="{message}")
+    event.listen(engine, "before_cursor_execute", fail_backfill_update)
+    try:
+        response = authed_client.post(
+            "/api/resolve",
+            json={"url": f"https://www.tiktok.com/@author/video/{info.video_id}"},
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", fail_backfill_update)
+        logger.remove(sink)
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["success"] is True
+    assert payload["data"]["translated_description"] == "一段中文描述"
+    assert payload["data"]["translation_status"] == "ok"
+
+    assert any(
+        "CACHE-TRANSLATION-BACKFILL-FAILED" in msg and info.video_id in msg
+        for msg in warnings
+    )
+
+    usage = db.query(UsageLog).filter(UsageLog.video_id == info.video_id).one()
+    assert usage.cache_hit is True
+    assert usage.success is True
