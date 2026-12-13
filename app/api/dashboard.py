@@ -11,12 +11,13 @@ from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from loguru import logger
+from sqlalchemy import case, select, union_all
 from sqlalchemy import func as sa_func
 from sqlalchemy.orm import Session
 
 from .deps import verify_api_key
 from ..core.config import settings
-from ..core.database import get_db
+from ..core.database import ProviderAttempt, get_db
 from ..models.usage_log import UsageLog
 from ..models.video_cache import VideoCache
 from ..services.cache import CacheService
@@ -184,20 +185,44 @@ def stats_recent(
 def provider_health(db: Session = Depends(get_db)):
     """Get provider health status based on recent usage data."""
     try:
-        # Look at last 1 hour of non-cache-hit requests
+        # Look at last 1 hour; 单条 GROUP BY 原子聚合避免并发写造成分子>分母。
         cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+        cutoff_naive = cutoff.replace(tzinfo=None)
 
-        providers = ["tikhub", "cobalt"]
+        # 单条原子 SQL（UNION ALL）：新尝试走 provider_attempts；无 usage_log_id 关联的
+        # 升级前/夹具 UsageLog 走孤儿分支；有 attempts 关联的 UsageLog 被 NOT EXISTS 排除，不双计。
+        # 无全表 COUNT 选源：并发写入下选源竞态与升级丢历史一并消除。
+        attempts_q = select(
+            ProviderAttempt.provider.label("provider"),
+            ProviderAttempt.success.label("success"),
+        ).where(ProviderAttempt.created_at >= cutoff_naive)
+        linked_exists = select(1).where(
+            ProviderAttempt.usage_log_id == UsageLog.id
+        ).exists()
+        orphan_usage_q = select(
+            UsageLog.provider.label("provider"),
+            UsageLog.success.label("success"),
+        ).where(
+            UsageLog.created_at >= cutoff_naive,
+            UsageLog.cache_hit == False,
+            UsageLog.provider.isnot(None),
+            ~linked_exists,
+        )
+        combined = union_all(attempts_q, orphan_usage_q).subquery()
+        rows = db.execute(
+            select(
+                combined.c.provider,
+                sa_func.count(),
+                sa_func.sum(case((combined.c.success == True, 1), else_=0)),
+            ).group_by(combined.c.provider)
+        ).all()
+        stats_map = {p: (int(t or 0), int(s or 0)) for p, t, s in rows if p}
+
+        providers = sorted({"tikhub", "cobalt", "justoneapi", "ytdlp"} | set(stats_map))
         results = []
 
         for provider_name in providers:
-            base = db.query(UsageLog).filter(
-                UsageLog.created_at >= cutoff,
-                UsageLog.provider == provider_name,
-                UsageLog.cache_hit == False,
-            )
-            total = base.count()
-            success = base.filter(UsageLog.success == True).count()
+            total, success = stats_map.get(provider_name, (0, 0))
             avg_dur = (
                 db.query(sa_func.avg(UsageLog.duration_ms))
                 .filter(
