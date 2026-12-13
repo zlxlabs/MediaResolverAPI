@@ -12,7 +12,7 @@ from app.api import stream
 from app.core.config import settings
 from app.services import space_cache
 from app.services.url_parser import URLParser
-from app.utils.http_client import HTTPClient
+from app.utils.http_client import HTTPClient, OutboundTargetError, send_outbound
 
 
 @pytest.fixture
@@ -179,3 +179,110 @@ async def test_generic_client_default_single_shot_without_retry(outbound):
         with pytest.raises(httpx.HTTPStatusError):
             await client.get(start)
     assert sent == [start]
+
+
+async def test_send_outbound_dns_failure_raises_connect_error(outbound):
+    serve, sent = outbound
+    url = "https://missing.example/video"
+    serve(url, addresses=None)
+    async with httpx.AsyncClient() as client:
+        req = client.build_request("GET", url)
+        with pytest.raises(httpx.ConnectError, match="DNS lookup failed") as exc_info:
+            await send_outbound(client, req)
+        assert not isinstance(exc_info.value, OutboundTargetError)
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/stream/wechat_channels/AOzokRxWHz",
+        "/api/stream/wechat_channels/AOzokRxWHz/direct",
+    ],
+)
+def test_cdn_dns_failure_retries_window_and_returns_502(
+    authed_client, monkeypatch, outbound, path
+):
+    serve, sent = outbound
+    start = "https://cdn.example/video"
+    serve(start, addresses=None)
+    attempts = 0
+    real_open = stream._open_cdn_stream_httpx
+
+    async def counting_open(url, range_header):
+        nonlocal attempts
+        attempts += 1
+        return await real_open(url, range_header)
+
+    async def media(_code):
+        return {"full_url": start, "decode_key": 55516695, "decrypt": False}
+
+    monkeypatch.setattr(stream, "_fetch_media", media)
+    monkeypatch.setattr(stream, "open_cdn_stream", counting_open)
+    response = authed_client.get(path)
+    assert response.status_code == 502
+    assert response.headers["content-type"].startswith("application/json")
+    assert attempts == stream._WINDOW_MAX_ATTEMPTS
+    assert sent == []
+
+
+def test_direct_rejects_nonpublic_address_without_retry_returns_502(
+    authed_client, monkeypatch, outbound
+):
+    serve, sent = outbound
+    start = "https://private.example/video"
+    serve(start, addresses=("127.0.0.1",), content=b"video")
+    attempts = 0
+    real_open = stream._open_cdn_stream_httpx
+
+    async def counting_open(url, range_header):
+        nonlocal attempts
+        attempts += 1
+        return await real_open(url, range_header)
+
+    async def media(_code):
+        return {"full_url": start, "decode_key": 55516695, "decrypt": False}
+
+    monkeypatch.setattr(stream, "_fetch_media", media)
+    monkeypatch.setattr(stream, "open_cdn_stream", counting_open)
+    response = authed_client.get("/api/stream/wechat_channels/AOzokRxWHz/direct")
+    assert response.status_code == 502
+    assert response.headers["content-type"].startswith("application/json")
+    assert "not global" in response.json()["detail"]
+    assert attempts == 1
+    assert sent == []
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/api/stream/wechat_channels/AOzokRxWHz",
+        "/api/stream/wechat_channels/AOzokRxWHz/direct",
+    ],
+)
+def test_too_many_redirects_returns_502_without_retry(
+    authed_client, monkeypatch, outbound, path
+):
+    serve, sent = outbound
+    start = "https://loop-a.example/video"
+    second = "https://loop-b.example/video"
+    serve(start, 302, location=second)
+    serve(second, 302, location=start)
+    attempts = 0
+    real_open = stream._open_cdn_stream_httpx
+
+    async def counting_open(url, range_header):
+        nonlocal attempts
+        attempts += 1
+        return await real_open(url, range_header)
+
+    async def media(_code):
+        return {"full_url": start, "decode_key": 55516695, "decrypt": False}
+
+    monkeypatch.setattr(stream, "_fetch_media", media)
+    monkeypatch.setattr(stream, "open_cdn_stream", counting_open)
+    response = authed_client.get(path)
+    assert response.status_code == 502
+    assert response.headers["content-type"].startswith("application/json")
+    assert attempts == 1
+    assert len(sent) == 21

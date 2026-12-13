@@ -9,11 +9,13 @@ yt-dlp 提供者
 import asyncio
 import re
 import threading
+import urllib.error
 from concurrent.futures import Future, ThreadPoolExecutor, thread as _thread_pool
 from typing import Any, Callable, Dict
 
 from loguru import logger
 from yt_dlp import YoutubeDL
+from yt_dlp.networking.exceptions import HTTPError as YtdlpHTTPError
 from yt_dlp.utils import DownloadError
 
 from ...core.config import settings
@@ -29,16 +31,17 @@ class YtdlpExtractionError(ProviderError):
 
 
 # unavailable 类错误（终态、无重试意义）。取自 yt-dlp 2026.08.19
-# TwitterSpacesIE._real_extract 的实际报错文案。
+# TwitterSpacesIE._real_extract 的实际报错文案；排除宽泛词，防 HTTP 错误误判为 404。
 _UNAVAILABLE_MARKERS = (
-    "not found",
+    "twitter space not found",
     "not started yet",
     "replay is disabled",
     "not downloadable yet",
     "no longer available",
     "does not exist",
-    "unavailable",
 )
+
+_HTTP_ERROR_RE = re.compile(r"\bhttp error \d{3}\b")
 
 # 认证类：guest token 失效或 X 收紧匿名访问，保留 login_required 语义映射。
 _LOGIN_MARKERS = (
@@ -140,7 +143,7 @@ class YtdlpProvider(BaseProvider):
                 f"yt-dlp extraction timed out after {timeout}s: {original_url}"
             )
         except DownloadError as exc:
-            raise self._classify_download_error(str(exc)) from exc
+            raise self._classify_download_error(str(exc), exc_info=exc.exc_info) from exc
         finally:
             result.cancel()  # 尚未运行才可取消；运行中的许可仍由线程持有。
 
@@ -191,11 +194,26 @@ class YtdlpProvider(BaseProvider):
             return ydl.extract_info(url, download=False)
 
     @staticmethod
-    def _classify_download_error(message: str) -> ProviderError:
+    def _classify_download_error(
+        message: str, exc_info: Any = None
+    ) -> ProviderError:
         sanitized = redact_playlist_url(message)
         lowered = sanitized.lower()
+        if _HTTP_ERROR_RE.search(lowered) or _has_http_exc_info(exc_info):
+            return YtdlpExtractionError(f"yt-dlp extraction failed: {sanitized}")
         if any(marker in lowered for marker in _UNAVAILABLE_MARKERS):
             return VideoNotFoundError(f"twitter space replay unavailable: {sanitized}")
         if any(marker in lowered for marker in _LOGIN_MARKERS):
             return YtdlpExtractionError(f"login_required: {sanitized}")
         return YtdlpExtractionError(f"yt-dlp extraction failed: {sanitized}")
+
+
+def _has_http_exc_info(exc_info: Any) -> bool:
+    """判断 DownloadError.exc_info 是否携带 HTTP 层异常（优先归类 502）。"""
+    if not isinstance(exc_info, tuple) or len(exc_info) < 2:
+        return False
+    exc_type, exc_val = exc_info[0], exc_info[1]
+    http_errors = (YtdlpHTTPError, urllib.error.HTTPError)
+    if isinstance(exc_val, http_errors):
+        return True
+    return isinstance(exc_type, type) and issubclass(exc_type, http_errors)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from contextlib import aclosing, asynccontextmanager
+from functools import partial
 from pathlib import Path
 import os
 import re
@@ -1129,14 +1130,19 @@ async def _materialize_to_file(space_id: str, part: Path) -> None:
         )
         agen = _forward_ffmpeg_output(process, writer, drain, b"", stderr_tail, space_id)
         try:
-            min_free_bytes = settings.SPACE_CACHE_MIN_FREE_MB * 1024 * 1024
             async for chunk in agen:
-                if min_free_bytes > 0:
-                    free_bytes = await anyio.to_thread.run_sync(
-                        space_cache._disk_free_bytes
-                    )
-                    if free_bytes - len(chunk) < min_free_bytes:
-                        raise SegmentFetchError("storage below watermark")
+                if settings.SPACE_CACHE_MIN_FREE_MB > 0:
+                    active_ids = space_cache._active_task_ids() | {space_id}
+                    try:
+                        await anyio.to_thread.run_sync(
+                            partial(
+                                space_cache.ensure_free_space,
+                                len(chunk),
+                                active_ids=active_ids,
+                            )
+                        )
+                    except space_cache.SpaceCacheAdmissionError as exc:
+                        raise SegmentFetchError(str(exc)) from exc
                 await anyio.to_thread.run_sync(sink.write, chunk)
         finally:
             # 异常路径由此触发生成器 finally：kill ffmpeg、取消 drain/writer（不留尸）
@@ -1201,6 +1207,8 @@ async def stream_wechat_channels_direct(sph_code: str) -> WechatChannelsDirectIn
 
     try:
         raw, total = await read_head()
+    except (OutboundTargetError, httpx.TooManyRedirects) as exc:
+        raise _json_http_error(502, str(exc)) from exc
     except UpstreamDisconnected as exc:
         cause = exc.__cause__
         if (
@@ -1220,7 +1228,12 @@ async def stream_wechat_channels_direct(sph_code: str) -> WechatChannelsDirectIn
                 raise _json_http_error(502, "Invalid decode_key") from exc
             try:
                 raw, total = await read_head()
-            except (CdnHttpError, UpstreamDisconnected) as retry_exc:
+            except (
+                CdnHttpError,
+                UpstreamDisconnected,
+                OutboundTargetError,
+                httpx.TooManyRedirects,
+            ) as retry_exc:
                 raise _json_http_error(502, str(retry_exc)) from retry_exc
         else:
             raise _json_http_error(502, str(exc)) from exc

@@ -28,7 +28,7 @@ async def send_outbound(
                 type=socket.SOCK_STREAM, proto=socket.IPPROTO_TCP,
             )
         except socket.gaierror as exc:
-            raise OutboundTargetError("Outbound target DNS lookup failed", request=request) from exc
+            raise httpx.ConnectError("Outbound target DNS lookup failed", request=request) from exc
         if not addresses:
             raise OutboundTargetError("Outbound target has no addresses", request=request)
         for *_, sockaddr in addresses:
