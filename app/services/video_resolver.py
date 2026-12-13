@@ -6,7 +6,6 @@
 
 import threading
 import time
-from collections import deque
 from typing import List, Dict, Optional, Tuple
 
 from loguru import logger
@@ -50,47 +49,57 @@ class VideoResolverError(Exception):
 # ---------------------------------------------------------------------------
 
 _ATTEMPT_WINDOW_SECONDS = 3600
-_ATTEMPT_MAX_ENTRIES = 10000  # 有界：异常洪峰下旧条目先行淘汰
-_provider_attempts: deque = deque(maxlen=_ATTEMPT_MAX_ENTRIES)
+# 按秒聚合桶：dict[秒桶, dict[provider, [total, successful]]]。1 小时窗口最多
+# 3601 个桶，内存 O(1) 有界，且永不淘汰窗口内有效尝试（旧 deque maxlen 会）。
+_provider_attempt_buckets: Dict[int, Dict[str, List[int]]] = {}
 _provider_attempts_lock = threading.Lock()
 
 
+def _prune_attempt_buckets_locked(now: float, window_seconds: int = _ATTEMPT_WINDOW_SECONDS) -> None:
+    cutoff = int(now) - window_seconds
+    for bucket in [b for b in _provider_attempt_buckets if b < cutoff]:
+        del _provider_attempt_buckets[bucket]
+
+
 def record_provider_attempt(provider: str, success: bool, *, now: Optional[float] = None) -> None:
-    """记录一次 provider 尝试（timestamp, provider, success）。"""
+    """记录一次 provider 尝试到当前秒桶（timestamp, provider, success）。"""
     if not provider:
         return
     ts = time.monotonic() if now is None else now
+    bucket = int(ts)
     with _provider_attempts_lock:
-        _provider_attempts.append((ts, provider, bool(success)))
-        _prune_attempts_locked(ts)
-
-
-def _prune_attempts_locked(now: float) -> None:
-    cutoff = now - _ATTEMPT_WINDOW_SECONDS
-    while _provider_attempts and _provider_attempts[0][0] < cutoff:
-        _provider_attempts.popleft()
+        per_provider = _provider_attempt_buckets.setdefault(bucket, {})
+        counts = per_provider.setdefault(provider, [0, 0])
+        counts[0] += 1
+        if success:
+            counts[1] += 1
+        _prune_attempt_buckets_locked(ts)
 
 
 def get_provider_attempt_stats(window_seconds: int = 3600) -> Dict[str, Dict[str, int]]:
     """汇总窗口内各 provider 的 {total, successful, failed}（真实尝试口径）。"""
+    if window_seconds <= 0:
+        return {}
     now = time.monotonic()
-    cutoff = now - window_seconds
+    cutoff = int(now) - window_seconds
     stats: Dict[str, Dict[str, int]] = {}
     with _provider_attempts_lock:
-        _prune_attempts_locked(now)
-        for ts, provider, success in _provider_attempts:
-            if ts < cutoff:
+        _prune_attempt_buckets_locked(now, window_seconds)
+        for bucket, per_provider in _provider_attempt_buckets.items():
+            if bucket < cutoff:
                 continue
-            entry = stats.setdefault(provider, {"total": 0, "successful": 0, "failed": 0})
-            entry["total"] += 1
-            entry["successful" if success else "failed"] += 1
+            for provider, (total, successful) in per_provider.items():
+                entry = stats.setdefault(provider, {"total": 0, "successful": 0, "failed": 0})
+                entry["total"] += total
+                entry["successful"] += successful
+                entry["failed"] += total - successful
     return stats
 
 
 def reset_provider_attempts() -> None:
     """清空窗口（测试隔离用，见 conftest autouse fixture）。"""
     with _provider_attempts_lock:
-        _provider_attempts.clear()
+        _provider_attempt_buckets.clear()
 
 
 

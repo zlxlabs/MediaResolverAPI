@@ -76,8 +76,10 @@ def is_chinese_text(text: str) -> bool:
 
 _LINE_BREAKS_RE = re.compile(r"\r\n|\r|\u2028|\u2029")
 # 控制字符（含零宽/BOM/方向控制）：不进标题派生与宽度计算。\t 由空白折叠处理。
+# 注意显式列出 \u200b\u200c\u200e\u200f，保留 \u200d (ZWJ)：ZWJ 组合 emoji
+# （👨‍👩‍👧‍👦 等）靠它连接，删之会拆散字形簇并失真宽度。
 _CONTROL_RE = re.compile(
-    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2064\ufeff]"
+    r"[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b\u200c\u200e\u200f\u202a-\u202e\u2060-\u2064\ufeff]"
 )
 # 行尾连续的 #话题 / #话题# / @某人 / 裸 URL（须为词首 token，句中实体不剥）。
 _TRAILING_ENTITY_RE = re.compile(
@@ -222,45 +224,48 @@ def normalize_title_and_description(
 ) -> tuple[str, str]:
     """统一对外文本契约（#104），纯函数、幂等、零文本丢失。
 
-    - description 原样保留（含换行/话题，不截断）；若 description 为空而 title
-      含换行或超宽，完整 title 保底落到 description。
-    - title 为单行短标题（显示宽度 ≤ max_width，CJK 算 2）：原生短标题（单行、
-      不超宽、非旧缓存截断签名）原样保留；否则从文案派生（剥行尾话题/@/URL、
-      折叠空白、词边界安全截断）；整段无实质内容时返回 ""，不编造假标题。
+    - description 原样保留（含换行/话题，不截断）；title 因多行/超宽将被派生时，
+      若 description 为空则完整 title 保底落 description；若 description 非空且
+      原 title 不在其中，把原 title 拼到 description 头部，保证零文本丢失。
+    - title 为单行短标题（显示宽度 ≤ max_width，CJK 算 2）：原生单行不超宽短标题
+      原样保留（即使 title == description 且含 #话题）；仅多行、超宽、空 title 或
+      旧缓存 [:50]+"..." 签名时从文案派生（剥行尾话题/@/URL、折叠空白、词边界
+      安全截断）；整段无实质内容时返回 ""，不编造假标题。
     """
     title = title or ""
     description = description or ""
     max_width = max(1, int(max_width))
 
-    if not description.strip() and title.strip():
-        normalized_title = _normalize_line_breaks(title)
-        if "\n" in normalized_title.strip() or _display_width(title) > max_width:
-            description = title
-
     if not title.strip():
         return (_derive_short_title(description, max_width) if description else ""), description
 
     title_for_check = _strip_controls(_normalize_line_breaks(title))
-    title_lines = [ln for ln in title_for_check.strip().split("\n")]
-    title_core = title_lines[0].strip() if len(title_lines) == 1 else ""
+    stripped = title_for_check.strip()
+    title_lines = stripped.split("\n")
+    is_single_line = len(title_lines) == 1
+    title_core = title_lines[0].strip() if is_single_line else ""
+    is_old_cache = bool(title_core) and _is_old_cache_truncated(title_core, description)
+    is_multiline = not is_single_line
+    is_overwidth = _display_width(stripped) > max_width
 
-    if title_core and _is_old_cache_truncated(title_core, description):
-        return _derive_short_title(description, max_width), description
-
-    # title 与 description 完全相同时 title 不是平台显式短标题，而是文案副本
-    # （TikTok/Twitter/微信视频号常见）：必须派生（剥尾部话题/@/URL），否则尾部
-    # #话题 会漏进短标题；派生结果幂等（派生后 title != description 走原生保留）。
-    if description.strip() and title.strip() == description.strip():
-        return _derive_short_title(description, max_width), description
-
-    # 原生短标题：单行、不超宽，原样保留（不剥尾部话题，不误伤平台显式短标题）。
-    if title_core and _display_width(title_core) <= max_width:
+    # 原生单行不超宽短标题原样保留（不因 title == description 而改写）。
+    if not is_old_cache and is_single_line and not is_overwidth:
         return title_core, description
 
-    # 需派生：title 与 description 相同（或 description 为空）时以完整文案为源；
-    # 其余情况 title 本身即待派生的多行/超长文案，以 title 为源。
-    if not description.strip() or title.strip() == description.strip():
-        source = description if description.strip() else title
+    if is_old_cache:
+        return _derive_short_title(description, max_width), description
+
+    # 多行/超宽派生：先保底原文到 description（零丢失），再以含原文的文案为源派生。
+    out_description = description
+    if not out_description.strip():
+        out_description = title
+    elif title.strip() not in out_description:
+        out_description = f"{title}\n\n{out_description}"
+
+    if out_description.strip() and (
+        out_description.strip() == title.strip() or out_description.startswith(title)
+    ):
+        source = out_description
     else:
         source = title
-    return _derive_short_title(source, max_width), description
+    return _derive_short_title(source, max_width), out_description

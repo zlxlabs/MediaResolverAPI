@@ -5,7 +5,9 @@ Loads settings from environment variables using Pydantic.
 """
 
 import importlib.metadata
+import ipaddress
 import os
+import re
 from pathlib import Path
 from typing import ClassVar, List, Optional
 from urllib.parse import urlparse
@@ -36,28 +38,58 @@ class Settings(BaseSettings):
     @field_validator("PUBLIC_BASE_URL", mode="before")
     @classmethod
     def _validate_public_base_url(cls, value):
-        """非空非 auto 时须为合法 http(s)://host[:port]，并去尾斜杠规范化。"""
+        """非空非 auto 时须为合法 http(s)://host[:port]，返回规范化基址。"""
+        err = "PUBLIC_BASE_URL must be 'auto' or a valid http(s)://host[:port]"
         if value is None:
             return ""
-        text = str(value).strip()
-        if not text or text.lower() == "auto":
-            return text.lower() if text.lower() == "auto" else ""
+        raw = str(value)
+        text = raw.strip()
+        if not text:
+            return ""
+        if text.lower() == "auto":
+            return "auto"
+        # 空白/控制字符（strip 后内部仍有）一律拒收。
+        if any(ch.isspace() or ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+            raise ValueError(err)
+        if "?" in text or "#" in text:
+            raise ValueError(err)
         parsed = urlparse(text)
-        if parsed.scheme.lower() not in ("http", "https") or not parsed.hostname:
-            raise ValueError(
-                "PUBLIC_BASE_URL must be 'auto' or a valid http(s)://host[:port]"
-            )
+        scheme = parsed.scheme.lower()
+        if scheme not in ("http", "https") or not parsed.hostname:
+            raise ValueError(err)
+        if "@" in parsed.netloc or parsed.username or parsed.password:
+            raise ValueError(err)
+        if parsed.params or parsed.query or parsed.fragment or parsed.path not in ("", "/"):
+            raise ValueError(err)
         try:
-            parsed.port  # 越界端口触发 ValueError
+            port = parsed.port  # 畸形/越界端口触发 ValueError
         except ValueError as exc:
-            raise ValueError(
-                "PUBLIC_BASE_URL must be 'auto' or a valid http(s)://host[:port]"
-            ) from exc
-        if parsed.username or parsed.password or parsed.path not in ("", "/") or parsed.query or parsed.fragment:
-            raise ValueError(
-                "PUBLIC_BASE_URL must be 'auto' or a valid http(s)://host[:port] (no path/query/fragment)"
-            )
-        return text.rstrip("/")
+            raise ValueError(err) from exc
+        # netloc 必须与规范 host[:port] 一致（拒绝 example.com: 等畸形 authority）。
+        hostname = parsed.hostname
+        is_ipv6 = ":" in hostname
+        if is_ipv6:
+            try:
+                ipaddress.ip_address(hostname)
+            except ValueError as exc:
+                raise ValueError(err) from exc
+            host_part = f"[{hostname.lower()}]"
+        else:
+            try:
+                ipaddress.ip_address(hostname)
+                host_part = hostname
+            except ValueError:
+                if len(hostname) > 253 or not re.fullmatch(r"[A-Za-z0-9.-]+", hostname):
+                    raise ValueError(err)
+                labels = hostname.split(".")
+                for label in labels:
+                    if not label or len(label) > 63 or label.startswith("-") or label.endswith("-"):
+                        raise ValueError(err)
+                host_part = hostname.lower()
+        port_part = f":{port}" if port is not None else ""
+        if parsed.netloc.lower() != f"{host_part}{port_part}":
+            raise ValueError(err)
+        return f"{scheme}://{host_part}{port_part}"
 
     # Database
     DATABASE_URL: str = "sqlite:///./data/media_resolver.db"

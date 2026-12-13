@@ -162,9 +162,9 @@ class XiaohongshuService(BasePlatformService):
 
             create_time = self._parse_timestamp(self._pick(node, "time"))
 
-            # 显式短标题原样保留；无显式标题时交完整文案，派生归 resolve
-            # 边界统一纯函数（#104），此处不再粗截断。
-            title = self._pick(node, "title", default="") or description
+            # 显式短标题原样保留；无显式标题时 title 传 ''，由 resolve 边界
+            # 从 description 派生（#104），不再复制文案/粗截断。
+            title = self._pick(node, "title", default="") or ""
 
             return VideoInfo(
                 video_id=video_id,

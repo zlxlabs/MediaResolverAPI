@@ -41,8 +41,23 @@ def test_public_base_url_explicit_allows_startup(monkeypatch):
         "not-a-url",
         "https://media.example.org/path",
         "https://media.example.org?q=1",
+        "https://media.example.org?",
+        "https://media.example.org#",
+        "https://media.example.org#frag",
         "ftp://media.example.org",
         "https://media.example.org:badport",
+        "https://media.example.org:",
+        "https://media.example.org:99999",
+        "http://@example.com",
+        "http://user:@example.com",
+        "http://user:pass@example.com",
+        "https://exa mple.org",
+        "https://-bad.org",
+        "https://bad-.org",
+        "https://a..b",
+        "https://" + "a" * 64 + ".org",
+        "https://ho_st.org",
+        "https://[not-an-ip]",
     ],
 )
 def test_public_base_url_invalid_rejected_by_validator(bad):
@@ -59,6 +74,9 @@ def test_public_base_url_invalid_rejected_by_validator(bad):
         (" https://media.example.org/ ", "https://media.example.org"),
         ("http://media.example.org:8206", "http://media.example.org:8206"),
         ("https://media.example.org/", "https://media.example.org"),
+        ("http://[2001:db8::1]:8206", "http://[2001:db8::1]:8206"),
+        ("http://[2001:DB8::1]", "http://[2001:db8::1]"),
+        ("https://EXAMPLE.org", "https://example.org"),
     ],
 )
 def test_public_base_url_validator_normalizes(raw, expected):

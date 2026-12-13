@@ -33,6 +33,73 @@ def _health(authed_client):
     return {p["provider"]: p for p in resp.json()}
 
 
+def test_attempt_window_over_10000_in_one_hour_no_eviction():
+    """秒桶聚合：单小时 >10000 次尝试不淘汰窗口内有效计数。"""
+    for _ in range(10001):
+        record_provider_attempt("tikhub", False)
+    for _ in range(5000):
+        record_provider_attempt("cobalt", True)
+    stats = get_provider_attempt_stats(window_seconds=3600)
+    assert stats["tikhub"] == {"total": 10001, "successful": 0, "failed": 10001}
+    assert stats["cobalt"] == {"total": 5000, "successful": 5000, "failed": 0}
+
+
+def test_provider_health_merges_pre_restart_history_without_double_count(
+    authed_client, db, monkeypatch
+):
+    """重启合并：窗口有新 attempt 时叠加 [cutoff, started) 历史，不丢不双计。"""
+    import app.api.dashboard as dash_mod
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime.now(timezone.utc)
+    started = now - timedelta(minutes=10)  # 模拟 10 分钟前重启
+    monkeypatch.setattr(dash_mod, "_PROCESS_STARTED_AT", started)
+    # 重启前：2 条成功 + 1 条失败（tikhub），另有 1 条 cache_hit 不计入历史段。
+    for i, ok in enumerate([True, True, False]):
+        db.add(
+            UsageLog(
+                platform="tiktok",
+                video_id=f"pre_{i}",
+                provider="tikhub",
+                cache_hit=False,
+                success=ok,
+                duration_ms=100,
+                created_at=started - timedelta(minutes=5),
+            )
+        )
+    db.add(
+        UsageLog(
+            platform="tiktok",
+            video_id="pre_cache",
+            provider="tikhub",
+            cache_hit=True,
+            success=True,
+            duration_ms=100,
+            created_at=started - timedelta(minutes=5),
+        )
+    )
+    # 重启后 1 条落库成功不应与窗口双计（窗口只认 attempt，历史段截止 started）。
+    db.add(
+        UsageLog(
+            platform="tiktok",
+            video_id="post_0",
+            provider="tikhub",
+            cache_hit=False,
+            success=True,
+            duration_ms=100,
+            created_at=started + timedelta(minutes=1),
+        )
+    )
+    db.commit()
+    record_provider_attempt("tikhub", True)  # 重启后新窗口 attempt
+
+    health = _health(authed_client)
+    # 历史 3（2成功1失败）+ 窗口 1 成功 = total 4, successful 3, failed 1。
+    assert health["tikhub"]["total_calls"] == 4
+    assert health["tikhub"]["successful_calls"] == 3
+    assert health["tikhub"]["failed_calls"] == 1
+
+
 def test_attempt_window_records_and_expires():
     record_provider_attempt("tikhub", False)
     record_provider_attempt("cobalt", True)

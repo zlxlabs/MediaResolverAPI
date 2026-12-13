@@ -26,6 +26,10 @@ from ..services.video_resolver import get_provider_attempt_stats
 # UsageLog 中出现过的 provider 一并并入名单。
 _KNOWN_PROVIDERS = ("tikhub", "cobalt", "justoneapi", "ytdlp")
 
+# 进程启动时刻（模块导入即进程拉起近似）：attempt 窗口重启即清空，
+# provider_health 用它切分「重启前 UsageLog 历史」与「重启后窗口」避免双计。
+_PROCESS_STARTED_AT = datetime.now(timezone.utc)
+
 router = APIRouter(
     prefix="/dashboard",
     dependencies=[Depends(verify_api_key)],
@@ -190,8 +194,10 @@ def provider_health(db: Session = Depends(get_db)):
     """最近 1 小时 provider 健康度（#100）。
 
     优先进程内真实 attempt 窗口（每次 provider 尝试一条，含兜底前失败）；
-    窗口无该 provider 记录时回退历史 UsageLog（重启后窗口清空仍可展示
-    近 1 小时落库口径）。名单动态覆盖全部已注册/活跃源。
+    若进程在窗口内重启过（cutoff < _PROCESS_STARTED_AT），叠加
+    [cutoff, _PROCESS_STARTED_AT) 的 UsageLog 历史（cache_hit == False），
+    避免重启后首条新请求把近 1 小时历史清零，也不与启动后窗口双计；
+    窗口无该 provider 记录时仍回退 [cutoff, now] UsageLog。名单动态覆盖全部源。
     """
     try:
         cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
@@ -228,6 +234,17 @@ def provider_health(db: Session = Depends(get_db)):
             if window is not None:
                 total = window["total"]
                 success = window["successful"]
+                if cutoff < _PROCESS_STARTED_AT:
+                    hist_base = db.query(UsageLog).filter(
+                        UsageLog.created_at >= cutoff,
+                        UsageLog.created_at < _PROCESS_STARTED_AT,
+                        UsageLog.provider == provider_name,
+                        UsageLog.cache_hit == False,
+                    )
+                    hist_total = hist_base.count()
+                    hist_success = hist_base.filter(UsageLog.success == True).count()
+                    total += hist_total
+                    success += hist_success
             else:
                 base = db.query(UsageLog).filter(
                     UsageLog.created_at >= cutoff,
