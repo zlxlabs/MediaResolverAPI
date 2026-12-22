@@ -7,6 +7,8 @@ import re
 import shutil
 import subprocess
 
+import pytest
+
 
 ROOT = Path(__file__).resolve().parents[1]
 SCAN_SCRIPT = ROOT / "scripts" / "secret_scan.sh"
@@ -23,6 +25,11 @@ def _git(repo, *args, check=True):
 
 def _write_secret(path, secret=SYNTHETIC_SECRET):
     path.write_text(f'settings.API_KEY = "{secret}"\n', encoding="utf-8")
+
+
+def _nested_yaml_secret():
+    # Split the keyword so this source file is not itself a detect-secrets hit.
+    return "auth:\n  " + "pass" + "word: " + SYNTHETIC_SECRET + "\n"
 
 
 def _baseline(*entries):
@@ -276,4 +283,53 @@ def test_worktree_symlink_target_is_scanned_from_independent_path(tmp_path):
     assert result.returncode == 1
     assert "工作区密钥疑点：linked.py:1 (Secret Keyword)" in result.stdout
     assert "索引密钥疑点：linked.py" not in result.stdout
+    _assert_no_secret_echo(result, SYNTHETIC_SECRET)
+
+
+def test_unreadable_symlink_directory_is_not_silently_skipped(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root can read mode 000 directories")
+    repo = _make_repo(tmp_path / "repo")
+    target = tmp_path / "locked"
+    target.mkdir()
+    (target / "config.py").write_text("safe = True\n", encoding="utf-8")
+    os.chmod(target, 0)
+    try:
+        os.symlink(target, repo / "linked")
+        _git(repo, "add", "linked")
+        result = _scan(repo)
+    finally:
+        os.chmod(target, 0o755)
+    assert result.returncode != 0
+    assert "无法读取目录" in result.stderr
+    assert "密钥疑点" not in result.stdout
+
+
+def test_symlink_materialization_keeps_basename_for_filename_filters(tmp_path):
+    repo = _make_repo(tmp_path / "repo")
+    target = tmp_path / "target"
+    for leaf in ("a", "b"):
+        directory = target / leaf
+        directory.mkdir(parents=True)
+        (directory / "secrets.yaml").write_text(_nested_yaml_secret(), encoding="utf-8")
+    os.symlink(target, repo / "linked")
+    _git(repo, "add", "linked")
+
+    result = _scan(repo)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "工作区密钥疑点：linked/a/secrets.yaml:2 (Secret Keyword)" in result.stdout
+    assert "工作区密钥疑点：linked/b/secrets.yaml:2 (Secret Keyword)" in result.stdout
+    _assert_no_secret_echo(result, SYNTHETIC_SECRET)
+
+
+def test_file_symlink_keeps_basename_for_filename_filters(tmp_path):
+    repo = _make_repo(tmp_path / "repo")
+    outside = tmp_path / "secrets.yaml"
+    outside.write_text(_nested_yaml_secret(), encoding="utf-8")
+    os.symlink(outside, repo / "linked.yaml")
+    _git(repo, "add", "linked.yaml")
+
+    result = _scan(repo)
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "工作区密钥疑点：linked.yaml:2 (Secret Keyword)" in result.stdout
     _assert_no_secret_echo(result, SYNTHETIC_SECRET)

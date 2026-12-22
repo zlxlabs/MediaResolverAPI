@@ -69,19 +69,29 @@ for mode, object_id, _stage, raw_path in index_records:
     destination.write_bytes(git_bytes("cat-file", "blob", object_id.decode()))
     index_paths.append(path)
 
+def abort_unreadable(error):
+    filename = getattr(error, "filename", None) or error
+    detail = getattr(error, "strerror", None) or error
+    print(f"无法读取目录：{filename} ({detail})", file=sys.stderr)
+    sys.exit(1)
+
+
 link_scans = []
 for number, (original_path, target) in enumerate(links, 1):
     link_root = tmp / "links" / str(number)
     link_root.mkdir(parents=True)
-    path_map = {}
+    staged_files = []
     if target.is_file():
-        destination = link_root / "target"
-        shutil.copyfile(target, destination)
-        path_map["target"] = original_path
+        staged_files.append((original_path, target))
     else:
-        for directory, dirnames, filenames in os.walk(target, followlinks=True):
+        for directory, dirnames, filenames in os.walk(
+            target, followlinks=True, onerror=abort_unreadable,
+        ):
             relative_dir = Path(directory).relative_to(target)
-            ancestors = {os.path.realpath(target / parent) for parent in (relative_dir, *relative_dir.parents)}
+            ancestors = {
+                os.path.realpath(target / parent)
+                for parent in (relative_dir, *relative_dir.parents)
+            }
             dirnames[:] = sorted(
                 name for name in dirnames
                 if os.path.realpath(Path(directory) / name) not in ancestors
@@ -91,10 +101,15 @@ for number, (original_path, target) in enumerate(links, 1):
                 if not source.is_file():
                     continue
                 relative = source.relative_to(target)
-                staged = f"link-{len(path_map):06d}"
-                destination = link_root / staged
-                shutil.copyfile(source, destination)
-                path_map[staged] = (Path(original_path) / relative).as_posix()
+                staged_files.append(
+                    ((Path(original_path) / relative).as_posix(), source)
+                )
+    path_map = {}
+    for index, (original, source) in enumerate(staged_files):
+        destination = link_root / f"s{index}" / Path(original).name
+        destination.parent.mkdir()
+        shutil.copyfile(source, destination)
+        path_map[destination.relative_to(link_root).as_posix()] = original
     link_scans.append((link_root, path_map))
 
 
