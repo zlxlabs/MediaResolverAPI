@@ -101,6 +101,7 @@ def test_dockerignore_denies_by_default_and_reasserts_sensitive_exclusions():
         "*.tgz", "*.7z", "*.rar", "*.bak", "*.db", "*.sqlite*",
     }
 
+    required_exclusions |= {f"**/{rule}" for rule in required_exclusions if not rule.startswith("**/")}
     assert rules[0] == "*"
     last_allow = max(index for index, rule in enumerate(rules) if rule.startswith("!"))
     assert required_allows <= set(rules[:last_allow + 1])
@@ -237,6 +238,30 @@ def test_real_merge_conflict_fails_before_scanning_file_contents(tmp_path):
     assert "config.py (stage 1)" in result.stderr
     assert "config.py (stage 2)" in result.stderr
     assert "config.py (stage 3)" in result.stderr
+    _assert_no_secret_echo(result, SYNTHETIC_SECRET)
+
+
+def test_sanitized_fixtures_are_valid_json():
+    for path in [
+        "instagram/v3_get_post_info.json", "douyin/app_v3.json", "douyin/hybrid.json",
+        "douyin/web_v1.json", "douyin/web_v2.json",
+    ]:
+        json.loads((ROOT / "tests" / "fixtures" / path).read_text(encoding="utf-8"))
+
+
+def test_nested_directory_symlink_target_is_scanned(tmp_path):
+    repo = _make_repo(tmp_path / "repo")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    target = tmp_path / "target"
+    target.mkdir()
+    _write_secret(target / "config.py")
+    os.symlink(target, outside / "nested")
+    os.symlink(outside, repo / "linked")
+    _git(repo, "add", "linked")
+    result = _scan(repo)
+    assert result.returncode == 1
+    assert "工作区密钥疑点：linked/nested/config.py:1 (Secret Keyword)" in result.stdout
     _assert_no_secret_echo(result, SYNTHETIC_SECRET)
 
 

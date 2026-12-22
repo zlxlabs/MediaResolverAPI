@@ -79,16 +79,20 @@ for number, (original_path, target) in enumerate(links, 1):
         shutil.copyfile(target, destination)
         path_map["target"] = original_path
     else:
-        for directory, dirnames, filenames in os.walk(target):
-            dirnames[:] = sorted(name for name in dirnames if not os.path.islink(Path(directory) / name))
+        for directory, dirnames, filenames in os.walk(target, followlinks=True):
+            relative_dir = Path(directory).relative_to(target)
+            ancestors = {os.path.realpath(target / parent) for parent in (relative_dir, *relative_dir.parents)}
+            dirnames[:] = sorted(
+                name for name in dirnames
+                if os.path.realpath(Path(directory) / name) not in ancestors
+            )
             for filename in sorted(filenames):
                 source = Path(directory) / filename
                 if not source.is_file():
                     continue
                 relative = source.relative_to(target)
-                staged = (Path("target") / relative).as_posix()
+                staged = f"link-{len(path_map):06d}"
                 destination = link_root / staged
-                destination.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copyfile(source, destination)
                 path_map[staged] = (Path(original_path) / relative).as_posix()
     link_scans.append((link_root, path_map))
