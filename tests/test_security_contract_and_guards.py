@@ -83,12 +83,27 @@ def test_sanitized_fixtures_are_valid_json():
 
 
 def test_centralized_gate_v2_secret_scan_contract():
-    """Secret scanning is enforced centrally by zlxlabs/gate@v2 preflight."""
+    """Secret scanning is enforced centrally by zlxlabs/gate@v2 preflight on PRs."""
     import json as _json
-    gate_workflow = (ROOT / ".github" / "workflows" / "gate.yml").read_text(encoding="utf-8")
-    assert "zlxlabs/gate/.github/workflows/gate-v2.yml@v2" in gate_workflow
+    import re as _re
+
+    gate_lines = [
+        line.split("#", 1)[0].rstrip()
+        for line in (ROOT / ".github" / "workflows" / "gate.yml").read_text(encoding="utf-8").splitlines()
+    ]
+    assert any(_re.match(r"^\s+pull_request\s*:", l) for l in gate_lines)
+    assert any(
+        _re.match(r"^\s+uses:\s*zlxlabs/gate/\.github/workflows/gate-v2\.yml@v2\s*$", l)
+        for l in gate_lines
+    )
     baseline_raw = (ROOT / ".secrets.baseline").read_bytes()
     assert 0 < len(baseline_raw) < 1024 * 1024
     assert baseline_raw.endswith(b"\n")
     baseline = _json.loads(baseline_raw.decode("utf-8"))
     assert isinstance(baseline.get("results"), dict)
+    assert isinstance(baseline.get("plugins_used"), list) and len(baseline["plugins_used"]) > 0
+    assert isinstance(baseline.get("filters_used"), list) and len(baseline["filters_used"]) > 0
+    for entries in baseline["results"].values():
+        assert isinstance(entries, list)
+        for entry in entries:
+            assert _re.fullmatch(r"[0-9a-f]{40}", entry["hashed_secret"])
