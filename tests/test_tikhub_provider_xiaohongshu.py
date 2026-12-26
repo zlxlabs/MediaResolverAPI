@@ -214,3 +214,62 @@ async def test_chain_total_budget_timeout(monkeypatch):
     monkeypatch.setattr(TikHubProvider, "_call_endpoint", slow_call)
     with pytest.raises(ProviderError, match="timed out"):
         await provider.fetch_video_info("xiaohongshu", NOTE_ID, URL)
+
+
+def _web_v3_snake_case_payload():
+    return {
+        "code": 200,
+        "data": {
+            "data": {
+                "items": [
+                    {
+                        "id": "6b2a27ff000000000f029d86",
+                        "model_type": "note",
+                        "note_card": {
+                            "type": "video",
+                            "note_id": "6b2a27ff000000000f029d86",
+                            "desc": "snake_case",
+                            "user": {"nickname": "u", "userid": "1"},
+                            "video": {
+                                "media": {
+                                    "stream": {
+                                        "h264": [
+                                            {
+                                                "master_url": "https://sns-video.example.test/v.mp4",
+                                                "width": 720,
+                                                "height": 720,
+                                                "avg_bitrate": 900000,
+                                                "video_bitrate": 850000,
+                                            }
+                                        ]
+                                    }
+                                }
+                            },
+                        },
+                    }
+                ]
+            }
+        },
+    }
+
+
+def test_classify_web_v3_snake_case_note_card():
+    """#124：web_v3 返回 snake_case note_card 时分类器须判 ok 而非 retryable。"""
+    assert TikHubProvider._classify_xhs(_web_v3_snake_case_payload()) == "ok"
+
+
+async def test_chain_falls_through_to_web_v3_snake_case(monkeypatch):
+    """#124：app_v2 400 后降级到 web_v3 snake_case note_card，须命中返回。"""
+    payload = _web_v3_snake_case_payload()
+    provider, calls = _provider_with(
+        monkeypatch, {"app_v2": load("detail_400"), "web_v3": payload}
+    )
+    placeholder_url = (
+        "https://www.xiaohongshu.com/explore/6b2a27ff000000000f029d86"
+        "?xsec_token=PLACEHOLDER_TOKEN&xsec_source=pc_user"
+    )
+    data = await provider.fetch_video_info(
+        "xiaohongshu", "6b2a27ff000000000f029d86", placeholder_url
+    )
+    assert data == payload
+    assert calls == ["app_v2", "web_v3"]

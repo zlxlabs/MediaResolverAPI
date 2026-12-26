@@ -74,3 +74,183 @@ def test_parse_ok_no_video_returns_none(svc):
 def test_parse_garbage_returns_none(svc):
     assert svc._parse_response({"detail": {"code": 400}}) is None
     assert svc._parse_response({}) is None
+
+
+def test_parse_web_v3_snake_case_note_card(svc):
+    """#124：web_v3 现网返回 snake_case 的 items[0].note_card，须完整解析。"""
+    payload = {
+        "code": 200,
+        "data": {
+            "data": {
+                "items": [
+                    {
+                        "id": "6b2a27ff000000000f029d86",
+                        "model_type": "note",
+                        "note_card": {
+                            "type": "video",
+                            "note_id": "6b2a27ff000000000f029d86",
+                            "title": "snake_case 测试标题",
+                            "desc": "snake_case 描述",
+                            "user": {
+                                "nickname": "测试作者",
+                                "userid": "5ff0e6410000000001008400",
+                            },
+                            "interact_info": {
+                                "liked_count": "12",
+                                "collected_count": "4",
+                                "comment_count": "3",
+                                "share_count": "1",
+                            },
+                            "time": 1755652946000,
+                            "video": {
+                                "media": {
+                                    "stream": {
+                                        "h264": [
+                                            {
+                                                "master_url": "https://sns-video.example.test/v_low.mp4",
+                                                "width": 720,
+                                                "height": 720,
+                                                "avg_bitrate": 800000,
+                                                "video_bitrate": 700000,
+                                            }
+                                        ]
+                                    }
+                                }
+                            },
+                        },
+                    }
+                ]
+            }
+        },
+    }
+    info = svc._parse_response(payload)
+    assert info is not None
+    assert info.video_id == "6b2a27ff000000000f029d86"
+    assert info.video_url == "https://sns-video.example.test/v_low.mp4"
+    assert info.author_name == "测试作者"
+    assert info.author_id == "5ff0e6410000000001008400"
+    assert info.like_count == 12
+    assert info.collect_count == 4
+    assert info.comment_count == 3
+    assert info.share_count == 1
+    assert info.width == 720
+    assert info.height == 720
+
+
+@pytest.mark.parametrize("bitrate_key", ["avg_bitrate", "video_bitrate"])
+def test_parse_quality_uses_avg_and_video_bitrate(svc, bitrate_key):
+    """#124：选流同分辨率下须识别 avg_bitrate 与 video_bitrate。"""
+    payload = {
+        "code": 200,
+        "data": {
+            "data": {
+                "items": [
+                    {
+                        "note_card": {
+                            "type": "video",
+                            "note_id": "n1",
+                            "video": {
+                                "media": {
+                                    "stream": {
+                                        "h264": [
+                                            {
+                                                "master_url": "https://sns-video.example.test/720_low.mp4",
+                                                "width": 720,
+                                                "height": 1280,
+                                                bitrate_key: 500000,
+                                            },
+                                            {
+                                                "master_url": "https://sns-video.example.test/720_high.mp4",
+                                                "width": 720,
+                                                "height": 1280,
+                                                bitrate_key: 1500000,
+                                            },
+                                            {
+                                                "master_url": "https://sns-video.example.test/1080_low.mp4",
+                                                "width": 1080,
+                                                "height": 1920,
+                                                bitrate_key: 2000000,
+                                            },
+                                            {
+                                                "master_url": "https://sns-video.example.test/1080_high.mp4",
+                                                "width": 1080,
+                                                "height": 1920,
+                                                bitrate_key: 3000000,
+                                            },
+                                        ]
+                                    }
+                                }
+                            },
+                        }
+                    }
+                ]
+            }
+        },
+    }
+    assert (
+        svc._parse_response(payload, quality="720p").video_url
+        == "https://sns-video.example.test/720_high.mp4"
+    )
+    assert (
+        svc._parse_response(payload, quality="480p").video_url
+        == "https://sns-video.example.test/720_high.mp4"
+    )
+
+
+@pytest.mark.parametrize(
+    ("masked_key", "masked_val", "alias_key"),
+    [
+        ("bitrate", 0, "avg_bitrate"),
+        ("bit_rate", 0, "video_bitrate"),
+        ("bitrate", -1, "video_bitrate"),
+    ],
+)
+def test_parse_quality_zero_or_negative_bitrate_does_not_mask_alias(
+    svc, masked_key, masked_val, alias_key
+):
+    """#124：bitrate/bit_rate 为 0 或负值时不得遮蔽后续有效 avg_bitrate/video_bitrate。"""
+    payload = {
+        "code": 200,
+        "data": {
+            "data": {
+                "items": [
+                    {
+                        "note_card": {
+                            "type": "video",
+                            "note_id": "n1",
+                            "video": {
+                                "media": {
+                                    "stream": {
+                                        "h264": [
+                                            {
+                                                "master_url": "https://sns-video.example.test/720_low.mp4",
+                                                "width": 720,
+                                                "height": 1280,
+                                                masked_key: masked_val,
+                                                alias_key: 500000,
+                                            },
+                                            {
+                                                "master_url": "https://sns-video.example.test/720_high.mp4",
+                                                "width": 720,
+                                                "height": 1280,
+                                                masked_key: masked_val,
+                                                alias_key: 1500000,
+                                            },
+                                        ]
+                                    }
+                                }
+                            },
+                        }
+                    }
+                ]
+            }
+        },
+    }
+    assert (
+        svc._parse_response(payload, quality="720p").video_url
+        == "https://sns-video.example.test/720_high.mp4"
+    )
+    assert (
+        svc._parse_response(payload, quality="480p").video_url
+        == "https://sns-video.example.test/720_high.mp4"
+    )

@@ -126,9 +126,13 @@ class JustOneApiProvider(BaseProvider):
             raise VideoNotFoundError(
                 f"justoneapi requires a platform id for '{platform}', got none"
             )
+        if platform == "xiaohongshu":
+            return await self._get(endpoint, {param: video_id}, allow_list=True)
         return await self._get(endpoint, {param: video_id})
 
-    async def _get(self, path: str, params: Dict[str, object]) -> Dict:
+    async def _get(
+        self, path: str, params: Dict[str, object], *, allow_list: bool = False
+    ) -> Dict:
         """
         单次 GET：token 只进 query；一次成功只打一枪，业务码非 0 一律不叠打。
 
@@ -167,8 +171,18 @@ class JustOneApiProvider(BaseProvider):
                 f"(path={path}) message={message}"
             )
         data = payload.get("data")
-        if not isinstance(data, dict) or not data:
-            raise ProviderError(f"JustOneAPI empty data (path={path})")
+        has_dict = isinstance(data, dict) and bool(data)
+        has_dict_list = (
+            allow_list
+            and isinstance(data, list)
+            and bool(data)
+            and isinstance(data[0], dict)
+            and bool(data[0])
+        )
+        if not (has_dict or has_dict_list):
+            raise ProviderError(
+                f"JustOneAPI empty data (path={path}) data_type={type(data).__name__}"
+            )
         self.log_info(f"JustOneAPI hit path={path}")
         return payload
 

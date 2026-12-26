@@ -75,6 +75,8 @@ class JustOneApiAdapter:
             return None
 
         data = raw_data.get("data") if isinstance(raw_data, dict) else None
+        if platform == "xiaohongshu" and isinstance(data, list):
+            data = data[0] if data and isinstance(data[0], dict) else None
         if not isinstance(data, dict) or not data:
             logger.error("JustOneAPI response missing data node")
             return None
