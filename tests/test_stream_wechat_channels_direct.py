@@ -7,6 +7,7 @@ bad sph_code, TikHub failure.
 from __future__ import annotations
 
 import base64
+import functools
 
 import pytest
 
@@ -27,6 +28,7 @@ PLAIN_HEAD = bytes.fromhex("000000206674797069736f6d") + bytes(
 AUTH = {"X-API-Key": "test-key-123"}
 
 
+@functools.lru_cache(maxsize=4)
 def _cipher_head(key) -> bytes:
     """Encrypt by indexing the keystream, never via xor_chunk.
 

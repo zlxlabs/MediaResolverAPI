@@ -7,6 +7,7 @@ client disconnect, concurrency 429, memory bound, auth, TikHub 5xx JSON.
 from __future__ import annotations
 
 import asyncio
+import functools
 import socket
 from pathlib import Path
 
@@ -34,6 +35,7 @@ PLAIN = bytes.fromhex("000000206674797069736f6d") + bytes(
 AUTH = {"X-API-Key": "test-key-123"}
 
 
+@functools.lru_cache(maxsize=4)
 def _cipher(key) -> bytes:
     """Encrypt the leading 128KiB by indexing the keystream, never via xor_chunk.
 
