@@ -169,6 +169,31 @@ def test_adapter_missing_data_returns_none():
     assert JustOneApiAdapter().adapt({"code": 0}, "douyin", "1") is None
 
 
+def test_adapter_xiaohongshu_list_data_and_guards():
+    """#124：仅 xiaohongshu 兼容 data 为非空 list[dict]；空/非法或其他平台 list 仍返回 None。"""
+    adapter = JustOneApiAdapter()
+    xhs_note = load("xiaohongshu_note")["data"]
+    info = adapter.adapt(
+        {"code": 0, "data": [xhs_note]},
+        "xiaohongshu",
+        "65f2d1a3000000002201cb3b",
+    )
+    assert info is not None
+    assert info.provider == "justoneapi"
+    assert info.platform == "xiaohongshu"
+    assert info.video_url == "https://sns-video.example.test/xhs/note.mp4"
+
+    assert adapter.adapt({"code": 0, "data": []}, "xiaohongshu", "n1") is None
+    assert adapter.adapt({"code": 0, "data": [{}]}, "xiaohongshu", "n1") is None
+    assert adapter.adapt({"code": 0, "data": ["bad"]}, "xiaohongshu", "n1") is None
+    assert adapter.adapt({"code": 0, "data": None}, "xiaohongshu", "n1") is None
+    assert adapter.adapt({"code": 0, "data": {}}, "xiaohongshu", "n1") is None
+    assert (
+        adapter.adapt({"code": 0, "data": [load("douyin_video")["data"]]}, "douyin", "1")
+        is None
+    )
+
+
 def test_adapter_tiktok_maps_pascal_case_bitrate():
     info = JustOneApiAdapter().adapt(
         load("tiktok_post"), "tiktok", "7267439653153003782", original_url=""

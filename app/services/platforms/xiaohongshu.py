@@ -8,6 +8,7 @@ schema 自适应解析器：一个 `_parse_response` 通吃三种响应结构。
 
     app_v2:  data.data[0].video_info_v2.media.stream.h264[].master_url   (snake)
     web_v3:  data.data.items[0].noteCard.video.media.stream.h264[].masterUrl  (camel)
+             data.data.items[0].note_card.video.media.stream.h264[].master_url (snake)
     旧(死):  data.video.media.stream.h264[].master_url                   (snake, 保留兜底)
 
 字段命名 snake/camel 混杂，统一用 `_pick(d, *names)` 双名兼容。
@@ -43,7 +44,7 @@ class XiaohongshuService(BasePlatformService):
         从 TikHub 响应中定位「笔记」节点（schema 自适应）。
 
         Returns:
-            Optional[Dict]: 笔记节点（noteCard / app_v2 item / 旧 data）；定位不到返回 None
+            Optional[Dict]: 笔记节点（noteCard / note_card / app_v2 item / 旧 data）；定位不到返回 None
         """
         if not isinstance(response_data, dict):
             return None
@@ -52,13 +53,14 @@ class XiaohongshuService(BasePlatformService):
             return None
 
         inner = data.get("data")
-        # web_v3: data.data.items[0].noteCard
+        # web_v3: data.data.items[0].noteCard (camel) / note_card (snake)
         if isinstance(inner, dict):
             items = inner.get("items")
             if isinstance(items, list) and items and isinstance(items[0], dict):
-                note_card = items[0].get("noteCard")
-                if isinstance(note_card, dict):
-                    return note_card
+                for key in ("noteCard", "note_card"):
+                    note_card = items[0].get(key)
+                    if isinstance(note_card, dict) and note_card:
+                        return note_card
         # app_v2: data.data 是列表
         if isinstance(inner, list) and inner and isinstance(inner[0], dict):
             return inner[0]
@@ -115,7 +117,12 @@ class XiaohongshuService(BasePlatformService):
                                 item[1],
                                 self._to_int(
                                     self._pick(
-                                        item[0], "bitrate", "bit_rate", default=0
+                                        item[0],
+                                        "bitrate",
+                                        "bit_rate",
+                                        "avg_bitrate",
+                                        "video_bitrate",
+                                        default=0,
                                     )
                                 ),
                             ),
@@ -127,7 +134,12 @@ class XiaohongshuService(BasePlatformService):
                                 item[1],
                                 -self._to_int(
                                     self._pick(
-                                        item[0], "bitrate", "bit_rate", default=0
+                                        item[0],
+                                        "bitrate",
+                                        "bit_rate",
+                                        "avg_bitrate",
+                                        "video_bitrate",
+                                        default=0,
                                     )
                                 ),
                             ),

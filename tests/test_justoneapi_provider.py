@@ -408,6 +408,53 @@ def test_empty_data_raises(justoneapi_token, stub_http):
     assert len(calls) == 1
 
 
+def test_list_dict_data_success_preserves_raw_envelope(justoneapi_token, stub_http):
+    """#124：JustOneAPI v6 返回 data=[{...}] 时不误判为空且保留原始信封。"""
+    raw = {"code": 0, "data": [{"id": "n1", "type": "video"}]}
+    calls = _one_call_stub(stub_http, raw)
+    provider = JustOneApiProvider()
+
+    payload = asyncio.run(
+        provider.fetch_video_info(
+            platform="xiaohongshu", video_id="n1", original_url=""
+        )
+    )
+    assert payload == raw
+    assert isinstance(payload["data"], list)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    ("bad_data", "expected_type"),
+    [
+        ({}, "dict"),
+        ([], "list"),
+        ([{}], "list"),
+        (["not-a-dict"], "list"),
+        (None, "NoneType"),
+    ],
+)
+def test_empty_or_invalid_data_includes_data_type(
+    justoneapi_token, stub_http, bad_data, expected_type
+):
+    """#124：空/非法 data 抛 ProviderError，保留前缀并附 data_type。"""
+    calls = _one_call_stub(stub_http, {"code": 0, "data": bad_data})
+    provider = JustOneApiProvider()
+
+    with pytest.raises(ProviderError) as exc_info:
+        asyncio.run(
+            provider.fetch_video_info(
+                platform="xiaohongshu", video_id="n1", original_url=""
+            )
+        )
+    msg = str(exc_info.value)
+    assert msg.startswith(
+        "JustOneAPI empty data (path=/api/xiaohongshu/get-note-detail/v6)"
+    )
+    assert f"data_type={expected_type}" in msg
+    assert len(calls) == 1
+
+
 # ----------------------------- token 不进日志/异常（约束 8） -----------------------------
 
 def test_no_token_in_logs_or_errors(justoneapi_token, stub_http, capture_loguru):

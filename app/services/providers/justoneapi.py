@@ -167,8 +167,17 @@ class JustOneApiProvider(BaseProvider):
                 f"(path={path}) message={message}"
             )
         data = payload.get("data")
-        if not isinstance(data, dict) or not data:
-            raise ProviderError(f"JustOneAPI empty data (path={path})")
+        has_dict = isinstance(data, dict) and bool(data)
+        has_dict_list = (
+            isinstance(data, list)
+            and bool(data)
+            and isinstance(data[0], dict)
+            and bool(data[0])
+        )
+        if not (has_dict or has_dict_list):
+            raise ProviderError(
+                f"JustOneAPI empty data (path={path}) data_type={type(data).__name__}"
+            )
         self.log_info(f"JustOneAPI hit path={path}")
         return payload
 
