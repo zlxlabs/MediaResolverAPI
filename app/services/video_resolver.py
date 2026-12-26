@@ -27,7 +27,18 @@ from ..core.config import settings
 
 class VideoResolverError(Exception):
     """视频解析错误"""
-    pass
+
+    def __init__(
+        self,
+        message,
+        *,
+        last_provider: Optional[str] = None,
+        attempts: Optional[List[Tuple[str, bool]]] = None,
+    ):
+        super().__init__(message)
+        self.message = message
+        self.last_provider = last_provider
+        self.attempts = list(attempts or [])
 
 
 AUDIO_COBALT_PLATFORMS = frozenset(
@@ -208,6 +219,8 @@ class VideoResolver:
         if not providers:
             raise VideoResolverError(f"No provider available for platform: {platform}")
 
+        attempt_records: List[Tuple[str, bool]] = []
+
         logger.info(
             f"Starting video resolution",
             platform=platform,
@@ -273,6 +286,8 @@ class VideoResolver:
                     title=video_info.title
                 )
 
+                attempt_records.append((provider_name, True))
+                video_info.provider_attempts = list(attempt_records)
                 resolution_log["attempts"].append({
                     "provider": provider_name,
                     "success": True,
@@ -291,6 +306,7 @@ class VideoResolver:
                     f"Terminal failure, stopping provider chain: {e} "
                     f"[platform={platform}, video_id={video_id}]"
                 )
+                attempt_records.append((provider_name, False))
                 resolution_log["attempts"].append({
                     "provider": provider_name,
                     "success": False,
@@ -298,7 +314,9 @@ class VideoResolver:
                 })
                 raise VideoResolverError(
                     f"Video unavailable (terminal) for platform '{platform}', "
-                    f"video_id '{video_id}': {str(e)}"
+                    f"video_id '{video_id}': {str(e)}",
+                    last_provider=provider_name,
+                    attempts=list(attempt_records),
                 )
 
             except (VideoNotFoundError, ProviderError) as e:
@@ -310,6 +328,7 @@ class VideoResolver:
                     f"[platform={platform}, video_id={video_id}]"
                 )
 
+                attempt_records.append((provider_name, False))
                 resolution_log["attempts"].append({
                     "provider": provider_name,
                     "success": False,
@@ -328,6 +347,7 @@ class VideoResolver:
                     video_id,
                 )
 
+                attempt_records.append((provider_name, False))
                 resolution_log["attempts"].append({
                     "provider": provider_name,
                     "success": False,
@@ -353,7 +373,9 @@ class VideoResolver:
 
         raise VideoResolverError(
             f"All providers failed for platform '{platform}', video_id '{video_id}'. "
-            f"Errors: [{error_details}]"
+            f"Errors: [{error_details}]",
+            last_provider=attempt_records[-1][0] if attempt_records else None,
+            attempts=list(attempt_records),
         )
 
     def _adapt_data(

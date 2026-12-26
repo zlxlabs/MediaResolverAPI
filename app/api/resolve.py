@@ -137,19 +137,31 @@ async def _run_db(fn, *args):
 
 
 def _insert_usage_log(db, log_data: dict, duration_ms: int) -> None:
+    from ..core.database import ProviderAttempt
     from ..models.usage_log import UsageLog
 
-    db.add(
-        UsageLog(
-            platform=log_data["platform"],
-            video_id=log_data["video_id"],
-            provider=log_data["provider"],
-            cache_hit=log_data["cache_hit"],
-            success=log_data["success"],
-            error_msg=log_data["error_msg"],
-            duration_ms=duration_ms,
-        )
+    usage_log = UsageLog(
+        platform=log_data["platform"],
+        video_id=log_data["video_id"],
+        provider=log_data["provider"],
+        cache_hit=log_data["cache_hit"],
+        success=log_data["success"],
+        error_msg=log_data["error_msg"],
+        duration_ms=duration_ms,
     )
+    db.add(usage_log)
+    db.flush()  # 同一事务内先拿到 usage_log.id，attempts 据此关联（commit 前原子性不变）
+    # 同一 session、同一 commit：UsageLog 与 ProviderAttempt 原子落盘（零缓冲、零独立事务）。
+    # 缓存命中时 log_data 无 attempts，不写 attempt 行（不计 provider 调用）。
+    if not log_data.get("cache_hit"):
+        for provider_name, success in log_data.get("attempts") or []:
+            db.add(
+                ProviderAttempt(
+                    usage_log_id=usage_log.id,
+                    provider=provider_name,
+                    success=bool(success),
+                )
+            )
     db.commit()
 
 
@@ -176,6 +188,7 @@ async def resolve_url(
         "cache_hit": False,
         "success": False,
         "error_msg": None,
+        "attempts": [],
     }
 
     try:
@@ -309,6 +322,12 @@ async def resolve_url(
             resolver_kwargs["quality"] = request.quality
         video_info, provider_name = await resolver.resolve(**resolver_kwargs)
         log_data["provider"] = provider_name
+        _attempts = list(getattr(video_info, "provider_attempts", None) or [])
+        if not _attempts:
+            _fallback = getattr(video_info, "provider", None) or provider_name
+            if _fallback:
+                _attempts = [(_fallback, True)]
+        log_data["attempts"] = _attempts
 
         # hybrid / by_url 兜底路径：用解析出的真实 id 归一化回填（缓存语义 codex #8 / 评审 Issue 5）
         if use_hybrid or not video_id:
@@ -356,6 +375,10 @@ async def resolve_url(
     except VideoResolverError as e:
         logger.error(f"Video resolution failed: {e}")
         log_data["error_msg"] = str(e)[:500]
+        _last = getattr(e, "last_provider", None)
+        if _last:
+            log_data["provider"] = _last
+        log_data["attempts"] = list(getattr(e, "attempts", None) or [])
         return ResolveResponse(success=False, error=str(e))
     except Exception as e:
         logger.exception("RESOLVE-UNHANDLED-ERROR")

@@ -8,6 +8,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy.orm import Session
 from loguru import logger
 
+from ..core.database import ProviderAttempt
 from ..models.video_cache import VideoCache
 from .platforms.base import VideoInfo
 from ..core.config import settings
@@ -252,9 +253,18 @@ class CacheService:
                 VideoCache.expires_at < current_time
             ).delete()
 
-            if count > 0:
+            # ProviderAttempt.created_at 为 UTC naive（server_default=func.now()），同口径比较。
+            attempts_cutoff = current_time.replace(tzinfo=None) - timedelta(hours=24)
+            expired_attempts = self.db.query(ProviderAttempt).filter(
+                ProviderAttempt.created_at < attempts_cutoff
+            ).delete(synchronize_session=False)
+
+            if count > 0 or expired_attempts > 0:
                 self.db.commit()
-                logger.info(f"清理了{count}条过期缓存记录")
+                if count > 0:
+                    logger.info(f"清理了{count}条过期缓存记录")
+                if expired_attempts > 0:
+                    logger.info(f"清理了{expired_attempts}条过期 provider_attempts 记录")
 
             return count
 
