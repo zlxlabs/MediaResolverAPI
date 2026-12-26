@@ -320,7 +320,7 @@ def joa_e2e(monkeypatch, justoneapi_token):
     async def cobalt_down(self, *args, **kwargs):
         raise ProviderError("stub: cobalt down")
 
-    async def joa_stub(self, path, params):
+    async def joa_stub(self, path, params, *, allow_list=False):
         joa_calls.append({"path": path, "params": dict(params)})
         fixture = JOA_PATH_FIXTURES.get(path)
         assert fixture, f"unexpected JOA path {path}"

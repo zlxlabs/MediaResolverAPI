@@ -113,36 +113,12 @@ class XiaohongshuService(BasePlatformService):
                     if at_or_below:
                         h264 = max(
                             at_or_below,
-                            key=lambda item: (
-                                item[1],
-                                self._to_int(
-                                    self._pick(
-                                        item[0],
-                                        "bitrate",
-                                        "bit_rate",
-                                        "avg_bitrate",
-                                        "video_bitrate",
-                                        default=0,
-                                    )
-                                ),
-                            ),
+                            key=lambda item: (item[1], self._stream_bitrate(item[0])),
                         )[0]
                     else:
                         h264 = min(
                             [item for item in candidates if item[1] > cap],
-                            key=lambda item: (
-                                item[1],
-                                -self._to_int(
-                                    self._pick(
-                                        item[0],
-                                        "bitrate",
-                                        "bit_rate",
-                                        "avg_bitrate",
-                                        "video_bitrate",
-                                        default=0,
-                                    )
-                                ),
-                            ),
+                            key=lambda item: (item[1], -self._stream_bitrate(item[0])),
                         )[0]
             video_url = self._pick(h264, "masterUrl", "master_url", default="")
             if not video_url:
@@ -201,6 +177,17 @@ class XiaohongshuService(BasePlatformService):
         except Exception as e:
             logger.error(f"解析小红书响应数据失败: {e}")
             return None
+
+    @classmethod
+    def _stream_bitrate(cls, stream: Any) -> int:
+        """从视频流提取首个正整数码率（避开 bitrate=0 遮蔽后续别名）。"""
+        if not isinstance(stream, dict):
+            return 0
+        for key in ("bitrate", "bit_rate", "avg_bitrate", "video_bitrate"):
+            value = cls._to_int(stream.get(key))
+            if value > 0:
+                return value
+        return 0
 
     @staticmethod
     def _to_int(value: Any) -> int:

@@ -94,7 +94,7 @@ async def test_justoneapi_error_type_is_provider_error_not_terminal(monkeypatch)
 
     monkeypatch.setattr(settings, "JUSTONEAPI_TOKEN", "test-token")
 
-    async def joa_down(self, path, params):
+    async def joa_down(self, path, params, *, allow_list=False):
         raise ProviderError("JustOneAPI business error code=400 (path=x)")
 
     monkeypatch.setattr(JustOneApiProvider, "_get", joa_down)

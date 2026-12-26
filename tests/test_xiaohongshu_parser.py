@@ -195,3 +195,62 @@ def test_parse_quality_uses_avg_and_video_bitrate(svc, bitrate_key):
         svc._parse_response(payload, quality="480p").video_url
         == "https://sns-video.example.test/720_high.mp4"
     )
+
+
+@pytest.mark.parametrize(
+    ("masked_key", "masked_val", "alias_key"),
+    [
+        ("bitrate", 0, "avg_bitrate"),
+        ("bit_rate", 0, "video_bitrate"),
+        ("bitrate", -1, "video_bitrate"),
+    ],
+)
+def test_parse_quality_zero_or_negative_bitrate_does_not_mask_alias(
+    svc, masked_key, masked_val, alias_key
+):
+    """#124：bitrate/bit_rate 为 0 或负值时不得遮蔽后续有效 avg_bitrate/video_bitrate。"""
+    payload = {
+        "code": 200,
+        "data": {
+            "data": {
+                "items": [
+                    {
+                        "note_card": {
+                            "type": "video",
+                            "note_id": "n1",
+                            "video": {
+                                "media": {
+                                    "stream": {
+                                        "h264": [
+                                            {
+                                                "master_url": "https://sns-video.example.test/720_low.mp4",
+                                                "width": 720,
+                                                "height": 1280,
+                                                masked_key: masked_val,
+                                                alias_key: 500000,
+                                            },
+                                            {
+                                                "master_url": "https://sns-video.example.test/720_high.mp4",
+                                                "width": 720,
+                                                "height": 1280,
+                                                masked_key: masked_val,
+                                                alias_key: 1500000,
+                                            },
+                                        ]
+                                    }
+                                }
+                            },
+                        }
+                    }
+                ]
+            }
+        },
+    }
+    assert (
+        svc._parse_response(payload, quality="720p").video_url
+        == "https://sns-video.example.test/720_high.mp4"
+    )
+    assert (
+        svc._parse_response(payload, quality="480p").video_url
+        == "https://sns-video.example.test/720_high.mp4"
+    )

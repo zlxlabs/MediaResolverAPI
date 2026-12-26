@@ -425,6 +425,50 @@ def test_list_dict_data_success_preserves_raw_envelope(justoneapi_token, stub_ht
 
 
 @pytest.mark.parametrize(
+    ("platform", "video_id", "original_url", "expected_path"),
+    [
+        ("douyin", "1", "", "/api/douyin/get-video-detail/v2"),
+        (
+            "wechat_channels",
+            "",
+            f"https://weixin.qq.com/sph/{SPH_CODE}",
+            "/api/weixin-channels/get-video-basic-info/v1",
+        ),
+    ],
+)
+def test_non_xiaohongshu_list_data_raises_provider_error(
+    justoneapi_token, stub_http, platform, video_id, original_url, expected_path
+):
+    """#124：非小红书端点收到 list data 仍抛 ProviderError（data_type=list）。"""
+    calls = _one_call_stub(stub_http, {"code": 0, "data": [{"id": "x"}]})
+    provider = JustOneApiProvider()
+
+    with pytest.raises(ProviderError) as exc_info:
+        asyncio.run(
+            provider.fetch_video_info(
+                platform=platform, video_id=video_id, original_url=original_url
+            )
+        )
+    msg = str(exc_info.value)
+    assert msg.startswith(f"JustOneAPI empty data (path={expected_path})")
+    assert "data_type=list" in msg
+    assert len(calls) == 1
+
+
+def test_wechat_media_list_data_raises_provider_error_not_attribute_error(
+    justoneapi_token, stub_http
+):
+    """#124：fetch_wechat_channels_media 收到 list data 抛 ProviderError 而非 AttributeError。"""
+    calls = _one_call_stub(stub_http, {"code": 0, "data": [{"objectId": OBJECT_ID}]})
+    provider = JustOneApiProvider()
+
+    with pytest.raises(ProviderError) as exc_info:
+        asyncio.run(provider.fetch_wechat_channels_media(sph_code=SPH_CODE))
+    assert "data_type=list" in str(exc_info.value)
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
     ("bad_data", "expected_type"),
     [
         ({}, "dict"),
