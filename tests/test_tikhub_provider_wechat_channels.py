@@ -202,7 +202,7 @@ async def test_chain_empty_raises_not_found_not_terminal(monkeypatch):
         and c["params"]["raw"] is False
         for c in calls
     )
-    assert sleeps == [TikHubProvider.WECHAT_CHANNELS_RETRY_BACKOFF] * 2
+    assert sleeps == [0.3, 0.3]
 
 
 async def test_chain_image_note_raises_not_found_not_terminal(monkeypatch):
@@ -212,7 +212,7 @@ async def test_chain_image_note_raises_not_found_not_terminal(monkeypatch):
         await provider.fetch_video_info("wechat_channels", OBJECT_ID, SHARE_URL)
     assert not isinstance(ei.value, TerminalError)
     assert calls
-    assert sleeps == [TikHubProvider.WECHAT_CHANNELS_RETRY_BACKOFF] * 2
+    assert sleeps == [0.3, 0.3]
 
 
 async def test_chain_missing_media_raises_not_found(monkeypatch):
@@ -299,7 +299,7 @@ async def test_build_params_normalizes_share_url_variants(monkeypatch, raw_url):
         await provider.fetch_video_info("wechat_channels", "", raw_url)
 
     assert seen["fetch_video_detail"] == {"share_url": SHARE_URL, "raw": False}
-    assert sleeps == [TikHubProvider.WECHAT_CHANNELS_RETRY_BACKOFF] * 2
+    assert sleeps == [0.3, 0.3]
 
 
 @pytest.mark.parametrize(
@@ -331,6 +331,10 @@ async def test_chain_total_budget_timeout(monkeypatch):
 # ----------------------------- 瞬态重试 + 归因（#34 + #33） -----------------------------
 
 async def _nosleep(monkeypatch) -> list[float]:
+    """记录并跳过重试退避 sleep；真实墙钟等待对整链预算的影响由同文件不打桩 sleep 的
+    test_chain_budget_timeout_raises_provider_error_not_not_found 与
+    test_chain_budget_does_not_start_attempt_that_does_not_fit 独立守护。
+    """
     sleeps: list[float] = []
 
     async def no_sleep(delay):
