@@ -190,22 +190,29 @@ async def test_chain_hit_returns_detail(monkeypatch):
 
 
 async def test_chain_empty_raises_not_found_not_terminal(monkeypatch):
-    await _nosleep(monkeypatch)
+    sleeps = await _nosleep(monkeypatch)
     provider, calls = _provider_with(monkeypatch, {"fetch_video_detail": load("empty")})
     with pytest.raises(VideoNotFoundError) as ei:
         await provider.fetch_video_info("wechat_channels", OBJECT_ID, SHARE_URL)
     assert not isinstance(ei.value, TerminalError)
-    # 瞬态 retryable 由引擎重试：单端点链 3 次尝试
+    # 瞬态 retryable 由引擎重试：单端点链 3 次尝试，每次重试携带 object_id 与 raw=False
     assert [c["name"] for c in calls] == ["fetch_video_detail"] * 3
+    assert all(
+        c["params"] == {"object_id": OBJECT_ID, "raw": False}
+        and c["params"]["raw"] is False
+        for c in calls
+    )
+    assert sleeps == [TikHubProvider.WECHAT_CHANNELS_RETRY_BACKOFF] * 2
 
 
 async def test_chain_image_note_raises_not_found_not_terminal(monkeypatch):
-    await _nosleep(monkeypatch)
+    sleeps = await _nosleep(monkeypatch)
     provider, calls = _provider_with(monkeypatch, {"fetch_video_detail": load("image_note")})
     with pytest.raises(VideoNotFoundError) as ei:
         await provider.fetch_video_info("wechat_channels", OBJECT_ID, SHARE_URL)
     assert not isinstance(ei.value, TerminalError)
     assert calls
+    assert sleeps == [TikHubProvider.WECHAT_CHANNELS_RETRY_BACKOFF] * 2
 
 
 async def test_chain_missing_media_raises_not_found(monkeypatch):
@@ -279,7 +286,7 @@ def test_parse_response_accepts_non_canonical_share_url_variants(share_url):
 )
 async def test_build_params_normalizes_share_url_variants(monkeypatch, raw_url):
     """#94：TikHub 发送前将视频号分享链接规范为 https://weixin.qq.com/sph/<code>。"""
-    await _nosleep(monkeypatch)
+    sleeps = await _nosleep(monkeypatch)
     provider = TikHubProvider()
     seen = {}
 
@@ -292,6 +299,7 @@ async def test_build_params_normalizes_share_url_variants(monkeypatch, raw_url):
         await provider.fetch_video_info("wechat_channels", "", raw_url)
 
     assert seen["fetch_video_detail"] == {"share_url": SHARE_URL, "raw": False}
+    assert sleeps == [TikHubProvider.WECHAT_CHANNELS_RETRY_BACKOFF] * 2
 
 
 @pytest.mark.parametrize(
@@ -322,10 +330,15 @@ async def test_chain_total_budget_timeout(monkeypatch):
 
 # ----------------------------- 瞬态重试 + 归因（#34 + #33） -----------------------------
 
-async def _nosleep(monkeypatch):
-    async def no_sleep(_delay):
+async def _nosleep(monkeypatch) -> list[float]:
+    sleeps: list[float] = []
+
+    async def no_sleep(delay):
+        sleeps.append(delay)
         return None
+
     monkeypatch.setattr("app.services.providers.tikhub.asyncio.sleep", no_sleep)
+    return sleeps
 
 
 async def test_chain_transient_then_hit_records_three_attempts(monkeypatch):
