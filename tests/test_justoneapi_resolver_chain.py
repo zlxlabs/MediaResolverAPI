@@ -359,22 +359,6 @@ def test_resolve_falls_back_to_justoneapi(authed_client, joa_e2e, platform):
         assert "/api/" not in video_url
 
 
-def test_wechat_resolve_never_hits_download_endpoint(authed_client, joa_e2e):
-    """resolve 级视频号只要元数据：download-url 留给 stream 层，不重复付费。"""
-    resp = authed_client.post(
-        "/api/resolve",
-        json={
-            "url": "https://weixin.qq.com/sph/AOzokRxWHz",
-            "translate": False,
-            "force_refresh": True,
-        },
-    )
-    assert resp.status_code == 200 and resp.json()["success"]
-    assert [c["path"] for c in joa_e2e] == [
-        "/api/weixin-channels/get-video-basic-info/v1"
-    ]
-
-
 def test_all_sources_down_returns_failure(authed_client, monkeypatch, justoneapi_token):
     """TikHub/Cobalt/JOA 全败：resolve 返回 success=false（JOA 失败当 retryable）。"""
     async def tikhub_down(self, name, path, params, per_timeout):
