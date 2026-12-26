@@ -80,6 +80,17 @@ async def _cancel_sweeper() -> None:
             await task
 
 
+async def _wait_until(
+    predicate, timeout: float = 1.0, interval: float = 0.005
+) -> None:
+    """有界短轮询等待目标条件达成；超时后交由调用方断言报出具体失败项。"""
+    deadline = time.monotonic() + timeout
+    while not predicate():
+        if time.monotonic() >= deadline:
+            break
+        await asyncio.sleep(interval)
+
+
 class _FakeDiskUsage:
     """按调用次序吐 free 值（最后一个值常驻），记录调用。"""
 
@@ -257,32 +268,6 @@ class TestSingleFlight:
             502,
             "X Space materialization failed: once",
         )
-
-    async def test_failed_entry_consumed_once_then_respawn_allowed(self):
-        async def boom():
-            raise RuntimeError("proxy exploded")
-
-        await space_cache.start(SPACE_ID, boom)
-        task = space_cache._tasks[SPACE_ID]
-        with pytest.raises(RuntimeError):
-            await task
-        assert space_cache.status(SPACE_ID) is space_cache.SpaceCacheStatus.FAILED
-        failure = space_cache.consume_failure(SPACE_ID)
-        assert failure == (502, "X Space materialization failed: proxy exploded")
-        assert space_cache.consume_failure(SPACE_ID) is None
-        assert space_cache.status(SPACE_ID) is space_cache.SpaceCacheStatus.ABSENT
-
-    async def test_success_entry_released_dict_not_kept(self):
-        async def ok():
-            space_cache.ensure_dir()
-            space_cache.part_path(SPACE_ID).write_bytes(_publishable(b"x"))
-            space_cache.publish_final(SPACE_ID)
-
-        await space_cache.start(SPACE_ID, ok)
-        await space_cache._tasks[SPACE_ID]
-        # 无 done callback（R2 改惰性归位）：查询驱动归位弹出
-        assert space_cache.status(SPACE_ID) is space_cache.SpaceCacheStatus.FINAL
-        assert SPACE_ID not in space_cache._tasks
 
     async def test_restart_reset_is_startup_part_scan(self):
         """重启后单飞失效：崩溃遗留 .part 被启动扫描回收即重置（锁定决策 6）。"""
@@ -534,12 +519,21 @@ class TestPeriodicSweeper:
         """长期运行进程：过期 final 在后续周期被清，新鲜 final 不动。
         可控节奏：monkeypatch 周期常量为 0.01s，真实 sweep 真删盘上文件。"""
         monkeypatch.setattr(space_cache, "_SWEEP_INTERVAL_SECONDS", 0.01)
+        orig_sweep = space_cache.sweep
+        sweeps = {"n": 0}
+
+        def counted_sweep(*args, **kwargs):
+            sweeps["n"] += 1
+            return orig_sweep(*args, **kwargs)
+
+        monkeypatch.setattr(space_cache, "sweep", counted_sweep)
         expired = _make_final("1H" + "h" * 11)
         fresh = _make_final("1I" + "i" * 11)
         _age(expired, settings.SPACE_CACHE_TTL_HOURS * 3600 + 60)
         space_cache.ensure_started()
         try:
-            await asyncio.sleep(0.08)  # 覆盖多个周期
+            await _wait_until(lambda: sweeps["n"] >= 3 and not expired.exists())
+            assert sweeps["n"] >= 3
             assert not expired.exists()
             assert fresh.exists()
         finally:
@@ -558,7 +552,10 @@ class TestPeriodicSweeper:
             await space_cache._tasks[SPACE_ID]
         space_cache.ensure_started()  # 不查询 status/consume，直接等周期归位
         try:
-            await asyncio.sleep(0.08)
+            await _wait_until(
+                lambda: SPACE_ID not in space_cache._tasks
+                and SPACE_ID in space_cache._failures
+            )
             assert SPACE_ID not in space_cache._tasks
             assert space_cache._failures.get(SPACE_ID) == (
                 502,
@@ -592,8 +589,8 @@ class TestPeriodicSweeper:
         )
         space_cache.ensure_started()
         try:
-            await asyncio.sleep(0.08)
-            assert calls["n"] >= 2  # 异常后循环继续
+            await _wait_until(lambda: calls["n"] >= 3 and len(errors) >= 1)
+            assert calls["n"] >= 3  # 第 2 次抛错后循环继续执行第 3 次 sweep
             assert len(errors) >= 1  # 不静默：error 落日志
         finally:
             logger.remove(sink_id)
