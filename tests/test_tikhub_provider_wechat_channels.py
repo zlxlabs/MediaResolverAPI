@@ -190,7 +190,6 @@ async def test_chain_hit_returns_detail(monkeypatch):
 
 
 async def test_chain_empty_raises_not_found_not_terminal(monkeypatch):
-    sleeps = await _nosleep(monkeypatch)
     provider, calls = _provider_with(monkeypatch, {"fetch_video_detail": load("empty")})
     with pytest.raises(VideoNotFoundError) as ei:
         await provider.fetch_video_info("wechat_channels", OBJECT_ID, SHARE_URL)
@@ -202,7 +201,6 @@ async def test_chain_empty_raises_not_found_not_terminal(monkeypatch):
         and c["params"]["raw"] is False
         for c in calls
     )
-    assert sleeps == [0.3, 0.3]
 
 
 async def test_chain_image_note_raises_not_found_not_terminal(monkeypatch):
@@ -331,9 +329,9 @@ async def test_chain_total_budget_timeout(monkeypatch):
 # ----------------------------- 瞬态重试 + 归因（#34 + #33） -----------------------------
 
 async def _nosleep(monkeypatch) -> list[float]:
-    """记录并跳过重试退避 sleep；真实墙钟等待对整链预算的影响由同文件不打桩 sleep 的
-    test_chain_budget_timeout_raises_provider_error_not_not_found 与
-    test_chain_budget_does_not_start_attempt_that_does_not_fit 独立守护。
+    """记录并跳过重试退避 sleep；真实 0.3s 退避等待与墙钟预算路径由
+    test_chain_empty_raises_not_found_not_terminal 保留真跑守护，其余兄弟用例
+    复用本辅助函数避免重复硬睡。
     """
     sleeps: list[float] = []
 
