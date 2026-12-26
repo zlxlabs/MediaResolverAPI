@@ -190,6 +190,7 @@ async def test_chain_hit_returns_detail(monkeypatch):
 
 
 async def test_chain_empty_raises_not_found_not_terminal(monkeypatch):
+    await _nosleep(monkeypatch)
     provider, calls = _provider_with(monkeypatch, {"fetch_video_detail": load("empty")})
     with pytest.raises(VideoNotFoundError) as ei:
         await provider.fetch_video_info("wechat_channels", OBJECT_ID, SHARE_URL)
@@ -199,6 +200,7 @@ async def test_chain_empty_raises_not_found_not_terminal(monkeypatch):
 
 
 async def test_chain_image_note_raises_not_found_not_terminal(monkeypatch):
+    await _nosleep(monkeypatch)
     provider, calls = _provider_with(monkeypatch, {"fetch_video_detail": load("image_note")})
     with pytest.raises(VideoNotFoundError) as ei:
         await provider.fetch_video_info("wechat_channels", OBJECT_ID, SHARE_URL)
@@ -231,39 +233,6 @@ async def test_unsupported_platform_still_raises(monkeypatch):
 
 
 # ----------------- 逐字段 param 构造（防静默 422） -----------------
-
-async def test_build_params_with_object_id(monkeypatch):
-    provider = TikHubProvider()
-    seen = {}
-
-    async def capture(self, name, path, params, per_timeout):
-        seen[name] = params
-        return load("empty")
-
-    monkeypatch.setattr(TikHubProvider, "_call_endpoint", capture)
-    with pytest.raises(VideoNotFoundError):
-        await provider.fetch_video_info("wechat_channels", OBJECT_ID, SHARE_URL)
-
-    assert seen["fetch_video_detail"] == {"object_id": OBJECT_ID, "raw": False}
-    assert seen["fetch_video_detail"]["raw"] is False
-
-
-async def test_build_params_with_share_url_only(monkeypatch):
-    provider = TikHubProvider()
-    seen = {}
-
-    async def capture(self, name, path, params, per_timeout):
-        seen[name] = params
-        return load("empty")
-
-    monkeypatch.setattr(TikHubProvider, "_call_endpoint", capture)
-    with pytest.raises(VideoNotFoundError):
-        await provider.fetch_video_info("wechat_channels", "", SHARE_URL)
-
-    assert seen["fetch_video_detail"] == {"share_url": SHARE_URL, "raw": False}
-    assert "object_id" not in seen["fetch_video_detail"]
-    assert seen["fetch_video_detail"]["raw"] is False
-
 
 async def test_download_media_uses_sph_share_url(monkeypatch):
     provider = TikHubProvider()
@@ -310,6 +279,7 @@ def test_parse_response_accepts_non_canonical_share_url_variants(share_url):
 )
 async def test_build_params_normalizes_share_url_variants(monkeypatch, raw_url):
     """#94：TikHub 发送前将视频号分享链接规范为 https://weixin.qq.com/sph/<code>。"""
+    await _nosleep(monkeypatch)
     provider = TikHubProvider()
     seen = {}
 

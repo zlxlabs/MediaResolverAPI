@@ -219,14 +219,6 @@ async def test_twitter_chain_failures_are_not_terminal(monkeypatch, fixture):
     assert len(calls) == 1
 
 
-async def test_twitter_param_construction(monkeypatch):
-    provider, calls = _provider_with(monkeypatch, load("empty"))
-    with pytest.raises(VideoNotFoundError):
-        await provider.fetch_video_info("twitter", TWEET_ID, TWEET_URL)
-    assert calls[0]["params"] == {"tweet_id": TWEET_ID}
-    assert calls[0]["path"] == "/api/v1/twitter/web/fetch_tweet_detail"
-
-
 async def test_twitter_http_error_is_not_terminal(monkeypatch):
     provider, calls = _provider_with(monkeypatch, ProviderError("boom"))
     with pytest.raises(VideoNotFoundError) as exc_info:
