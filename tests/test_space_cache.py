@@ -519,12 +519,21 @@ class TestPeriodicSweeper:
         """长期运行进程：过期 final 在后续周期被清，新鲜 final 不动。
         可控节奏：monkeypatch 周期常量为 0.01s，真实 sweep 真删盘上文件。"""
         monkeypatch.setattr(space_cache, "_SWEEP_INTERVAL_SECONDS", 0.01)
+        orig_sweep = space_cache.sweep
+        sweeps = {"n": 0}
+
+        def counted_sweep(*args, **kwargs):
+            sweeps["n"] += 1
+            return orig_sweep(*args, **kwargs)
+
+        monkeypatch.setattr(space_cache, "sweep", counted_sweep)
         expired = _make_final("1H" + "h" * 11)
         fresh = _make_final("1I" + "i" * 11)
         _age(expired, settings.SPACE_CACHE_TTL_HOURS * 3600 + 60)
         space_cache.ensure_started()
         try:
-            await _wait_until(lambda: not expired.exists())
+            await _wait_until(lambda: sweeps["n"] >= 3 and not expired.exists())
+            assert sweeps["n"] >= 3
             assert not expired.exists()
             assert fresh.exists()
         finally:
