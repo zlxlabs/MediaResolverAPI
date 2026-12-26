@@ -190,6 +190,14 @@ async def test_chain_hit_returns_detail(monkeypatch):
 
 
 async def test_chain_empty_raises_not_found_not_terminal(monkeypatch):
+    real_sleep = asyncio.sleep
+    sleeps: list[float] = []
+
+    async def record_sleep(delay):
+        sleeps.append(delay)
+        return await real_sleep(delay)
+
+    monkeypatch.setattr("app.services.providers.tikhub.asyncio.sleep", record_sleep)
     provider, calls = _provider_with(monkeypatch, {"fetch_video_detail": load("empty")})
     with pytest.raises(VideoNotFoundError) as ei:
         await provider.fetch_video_info("wechat_channels", OBJECT_ID, SHARE_URL)
@@ -201,6 +209,7 @@ async def test_chain_empty_raises_not_found_not_terminal(monkeypatch):
         and c["params"]["raw"] is False
         for c in calls
     )
+    assert sleeps == [0.3, 0.3]
 
 
 async def test_chain_image_note_raises_not_found_not_terminal(monkeypatch):
