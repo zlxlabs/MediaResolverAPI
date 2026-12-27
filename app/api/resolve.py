@@ -4,6 +4,7 @@ Media resolve API endpoint.
 Core API for resolving social media URLs into direct download links.
 """
 
+import json
 import time
 from typing import Literal, Optional
 
@@ -139,11 +140,13 @@ async def _run_db(fn, *args):
 def _insert_usage_log(db, log_data: dict, duration_ms: int) -> None:
     from ..models.usage_log import UsageLog
 
+    attempts = log_data["attempts"]
     db.add(
         UsageLog(
             platform=log_data["platform"],
             video_id=log_data["video_id"],
             provider=log_data["provider"],
+            attempts=json.dumps(attempts) if attempts else None,
             cache_hit=log_data["cache_hit"],
             success=log_data["success"],
             error_msg=log_data["error_msg"],
@@ -173,6 +176,7 @@ async def resolve_url(
         "platform": None,
         "video_id": None,
         "provider": None,
+        "attempts": None,
         "cache_hit": False,
         "success": False,
         "error_msg": None,
@@ -309,6 +313,7 @@ async def resolve_url(
             resolver_kwargs["quality"] = request.quality
         video_info, provider_name = await resolver.resolve(**resolver_kwargs)
         log_data["provider"] = provider_name
+        log_data["attempts"] = video_info.provider_attempts
 
         # hybrid / by_url 兜底路径：用解析出的真实 id 归一化回填（缓存语义 codex #8 / 评审 Issue 5）
         if use_hybrid or not video_id:
@@ -355,6 +360,7 @@ async def resolve_url(
         raise HTTPException(status_code=400, detail=str(e))
     except VideoResolverError as e:
         logger.error(f"Video resolution failed: {e}")
+        log_data["attempts"] = e.attempts
         log_data["error_msg"] = str(e)[:500]
         return ResolveResponse(success=False, error=str(e))
     except Exception as e:

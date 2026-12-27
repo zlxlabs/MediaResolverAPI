@@ -5,6 +5,8 @@ Provides statistics, cache management, and provider health data
 for the web dashboard.
 """
 
+import json
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 from typing import Optional
 
@@ -184,30 +186,53 @@ def stats_recent(
 def provider_health(db: Session = Depends(get_db)):
     """Get provider health status based on recent usage data."""
     try:
-        # Look at last 1 hour of non-cache-hit requests
-        cutoff = datetime.now(timezone.utc) - timedelta(hours=1)
+        cutoff = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1)
+        providers = {"tikhub", "cobalt", "justoneapi", "ytdlp"}
+        calls = Counter()
+        successes = Counter()
+        duration_sums = Counter()
+        duration_counts = Counter()
+        rows = db.query(
+            UsageLog.id, UsageLog.provider, UsageLog.cache_hit, UsageLog.success,
+            UsageLog.duration_ms, UsageLog.attempts,
+        ).filter(UsageLog.created_at >= cutoff)
+        for row in rows:
+            if row.provider:
+                providers.add(row.provider)
+            if row.cache_hit is not False:
+                continue
 
-        providers = ["tikhub", "cobalt"]
+            # Keep request latency attributed to the original UsageLog.provider.
+            if row.provider and row.duration_ms is not None:
+                duration_sums[row.provider] += row.duration_ms
+                duration_counts[row.provider] += 1
+
+            attempts = [(row.provider, bool(row.success))] if row.provider else []
+            if row.attempts:
+                try:
+                    decoded = json.loads(row.attempts)
+                    if not isinstance(decoded, list) or not all(
+                        isinstance(pair, list) and len(pair) == 2
+                        and isinstance(pair[0], str) and pair[0]
+                        and isinstance(pair[1], bool)
+                        for pair in decoded
+                    ):
+                        raise ValueError("expected a list of [provider, bool] pairs")
+                    attempts = decoded
+                except ValueError as e:
+                    logger.warning("Invalid provider attempts in api_usage_log id={}: {}", row.id, e)
+
+            for provider, ok in attempts:
+                providers.add(provider)
+                calls[provider] += 1
+                successes[provider] += ok
+
         results = []
-
-        for provider_name in providers:
-            base = db.query(UsageLog).filter(
-                UsageLog.created_at >= cutoff,
-                UsageLog.provider == provider_name,
-                UsageLog.cache_hit == False,
-            )
-            total = base.count()
-            success = base.filter(UsageLog.success == True).count()
-            avg_dur = (
-                db.query(sa_func.avg(UsageLog.duration_ms))
-                .filter(
-                    UsageLog.created_at >= cutoff,
-                    UsageLog.provider == provider_name,
-                    UsageLog.cache_hit == False,
-                    UsageLog.duration_ms.isnot(None),
-                )
-                .scalar()
-            )
+        for provider_name in sorted(providers):
+            total = calls[provider_name]
+            success = successes[provider_name]
+            count = duration_counts[provider_name]
+            avg_dur = duration_sums[provider_name] / count if count else None
 
             if total == 0:
                 status = "unknown"

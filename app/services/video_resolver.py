@@ -27,7 +27,10 @@ from ..core.config import settings
 
 class VideoResolverError(Exception):
     """视频解析错误"""
-    pass
+
+    def __init__(self, message: str, *, attempts: Optional[list[tuple[str, bool]]] = None):
+        super().__init__(message)
+        self.attempts = attempts
 
 
 AUDIO_COBALT_PLATFORMS = frozenset(
@@ -224,6 +227,9 @@ class VideoResolver:
             "attempts": []
         }
 
+        def provider_attempts() -> list[tuple[str, bool]]:
+            return [(a["provider"], a["success"]) for a in resolution_log["attempts"]]
+
         # 按优先级依次尝试每个提供者
         for provider in providers:
             provider_name = provider.provider_name
@@ -282,6 +288,7 @@ class VideoResolver:
                 # 记录完整的解析日志（用于分析和优化）
                 logger.debug(f"Resolution log: {resolution_log}")
 
+                video_info.provider_attempts = provider_attempts()
                 return video_info, provider_name
 
             except TerminalError as e:
@@ -291,14 +298,16 @@ class VideoResolver:
                     f"Terminal failure, stopping provider chain: {e} "
                     f"[platform={platform}, video_id={video_id}]"
                 )
+                # 上游已明确答复内容不可用；请求失败，但上游健康不应被扣分。
                 resolution_log["attempts"].append({
                     "provider": provider_name,
-                    "success": False,
+                    "success": True,
                     "error": f"terminal: {str(e)}",
                 })
                 raise VideoResolverError(
                     f"Video unavailable (terminal) for platform '{platform}', "
-                    f"video_id '{video_id}': {str(e)}"
+                    f"video_id '{video_id}': {str(e)}",
+                    attempts=provider_attempts(),
                 )
 
             except (VideoNotFoundError, ProviderError) as e:
@@ -353,7 +362,8 @@ class VideoResolver:
 
         raise VideoResolverError(
             f"All providers failed for platform '{platform}', video_id '{video_id}'. "
-            f"Errors: [{error_details}]"
+            f"Errors: [{error_details}]",
+            attempts=provider_attempts(),
         )
 
     def _adapt_data(
