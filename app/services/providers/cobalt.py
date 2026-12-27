@@ -39,6 +39,15 @@ class CobaltProvider(BaseProvider):
         "twitter",
     ]
 
+    # Cobalt API 的 videoQuality 只接受这些档位。
+    _VIDEO_QUALITY_LEVELS = (144, 240, 360, 480, 720, 1080, 1440, 2160, 4320)
+
+    @staticmethod
+    def _normalize_video_quality(quality: str) -> str:
+        cap = int(quality.removesuffix("p"))
+        levels = CobaltProvider._VIDEO_QUALITY_LEVELS
+        return str(max((level for level in levels if level <= cap), default=levels[0]))
+
     def __init__(self):
         """初始化 Cobalt 提供者"""
         super().__init__()
@@ -118,7 +127,7 @@ class CobaltProvider(BaseProvider):
                 if download_mode == "audio":
                     payload["downloadMode"] = "audio"
                 if quality is not None:
-                    payload["videoQuality"] = quality[:-1]
+                    payload["videoQuality"] = self._normalize_video_quality(quality)
                 response = await client.post(
                     self.api_base,
                     json=payload,

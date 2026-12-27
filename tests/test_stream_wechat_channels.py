@@ -785,7 +785,7 @@ def test_invalid_decode_key_returns_502_json_before_streaming(
 @pytest.mark.asyncio
 async def test_client_disconnect_acloses_upstream(_stream_harness):
     settings.STREAM_WINDOW_BYTES = 65536
-    first_raw, _declared_end, _total = await stream_mod._read_window(
+    first_raw, _declared_end, total = await stream_mod._read_window(
         "https://cdn.test/v1", 0, 65535
     )
     hold = asyncio.Event()
@@ -801,6 +801,7 @@ async def test_client_disconnect_acloses_upstream(_stream_harness):
         first_raw=first_raw,
         start=0,
         end=FILE_SIZE - 1,
+        total=total,
         state={"budget": stream_mod._REQUEST_RETRY_BUDGET, "refreshed": False, "media": media},
     )
     first = await agen.__anext__()

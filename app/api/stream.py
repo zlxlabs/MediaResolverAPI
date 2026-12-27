@@ -242,7 +242,7 @@ _CONTENT_RANGE_PATTERN = re.compile(
     r"^bytes\s+(?P<start>\d+)-(?P<end>\d+)/(?P<complete_length>\d+|\*)$",
     re.IGNORECASE,
 )
-_UNSATISFIABLE_RANGE_PATTERN = re.compile(r"^bytes\s+\*/\d+$", re.IGNORECASE)
+_UNSATISFIABLE_RANGE_PATTERN = re.compile(r"^bytes\s+\*/(\d+)$", re.IGNORECASE)
 
 
 def _reconcile_cdn_offset(
@@ -377,6 +377,20 @@ async def _read_window(url: str, start: int, end: int) -> tuple[bytes, int, Opti
                 )
 
 
+def _require_matching_total(
+    expected: Optional[int], actual: Optional[int], *, sph_code: str, offset: int
+) -> None:
+    if expected is not None and actual is not None and actual != expected:
+        logger.warning(
+            "STREAM-TOTAL-MISMATCH sph_code={} offset={} expected={} actual={}",
+            sph_code,
+            offset,
+            expected,
+            actual,
+        )
+        raise UpstreamDisconnected("CDN complete length changed during stream")
+
+
 async def _read_window_retry(
     url: str,
     start: int,
@@ -384,15 +398,24 @@ async def _read_window_retry(
     *,
     sph_code: str,
     state: dict,
+    expected_total: Optional[int] = None,
 ) -> tuple[bytes, int, Optional[int]]:
     """Read one window with per-window and per-request retry limits."""
     attempts = 0
     while True:
         attempts += 1
         try:
-            return await _read_window(url, start, end)
+            raw, declared_end, complete_length = await _read_window(url, start, end)
         except CdnHttpError as exc:
             if exc.status_code == 416:
+                if expected_total is not None:
+                    match = _UNSATISFIABLE_RANGE_PATTERN.fullmatch(
+                        (exc.content_range or "").strip()
+                    )
+                    if match is not None:
+                        _require_matching_total(
+                            expected_total, int(match[1]), sph_code=sph_code, offset=start
+                        )
                 raise
             expired = exc.status_code in _EXPIRED_STATUSES
             can_refresh = (
@@ -416,7 +439,11 @@ async def _read_window_retry(
             state["budget"] -= 1
             if attempts >= _WINDOW_MAX_ATTEMPTS or state["budget"] <= 0:
                 raise
-            continue
+        else:
+            _require_matching_total(
+                expected_total, complete_length, sph_code=sph_code, offset=start
+            )
+            return raw, declared_end, complete_length
 
 
 @asynccontextmanager
@@ -467,6 +494,7 @@ async def _iter_windows(
     first_raw: bytes,
     start: int,
     end: int,
+    total: int,
     state: dict,
 ) -> AsyncIterator[bytes]:
     """Yield decrypted bytes from fully-read windows. ``first_raw`` is already in memory."""
@@ -485,7 +513,8 @@ async def _iter_windows(
                 url = state["media"]["full_url"]
                 prefetch = asyncio.create_task(
                     _read_window_retry(
-                        url, next_start, wend, sph_code=sph_code, state=state
+                        url, next_start, wend,
+                        sph_code=sph_code, state=state, expected_total=total,
                     )
                 )
             else:
@@ -495,9 +524,8 @@ async def _iter_windows(
                 yield decrypted[i : i + chunk_size]
             if prefetch is None:
                 break
-            raw, declared_end, _total = await prefetch
+            current, _, _ = await prefetch
             prefetch = None
-            current = raw
             offset = next_start
     except asyncio.CancelledError:
         logger.warning(
@@ -571,8 +599,9 @@ async def stream_wechat_channels(sph_code: str, request: Request):
                 raise _416_from_cdn(f"bytes */{total}")
             end = total - 1
             first_end = min(start + window - 1, end)
-            first_raw, _declared_end, total = await _read_window_retry(
-                url, start, first_end, sph_code=sph_code, state=state
+            first_raw, _declared_end, _first_total = await _read_window_retry(
+                url, start, first_end,
+                sph_code=sph_code, state=state, expected_total=total,
             )
         else:
             start = 0 if requested_start is None else requested_start
@@ -612,6 +641,7 @@ async def stream_wechat_channels(sph_code: str, request: Request):
             first_raw=first_raw,
             start=start,
             end=end,
+            total=total,
             state=state,
         ):
             yield chunk

@@ -5,12 +5,22 @@
 
 from typing import Optional
 from datetime import datetime, timedelta, timezone
+from urllib.parse import urlsplit
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 from loguru import logger
 
 from ..models.video_cache import VideoCache
 from .platforms.base import VideoInfo
 from ..core.config import settings
+
+
+_SHORT_LIVED_COBALT_STATUSES = ("tunnel", "local-processing")
+
+
+def _cobalt_status(raw_data: object) -> Optional[str]:
+    status = raw_data.get("status") if isinstance(raw_data, dict) else None
+    return status if isinstance(status, str) else None
 
 
 def _normalize_quality(quality: Optional[str]) -> str:
@@ -76,8 +86,30 @@ class CacheService:
                     logger.info(f"缓存已过期，删除记录: {platform}:{video_id}")
                 return None, None
 
-            # 从缓存数据构建VideoInfo对象
             cached_data = cache_record.video_data
+            provider = cached_data.get("provider", cache_record.provider)
+            raw_data = cached_data.get("raw_data")
+            if provider == "cobalt":
+                status = _cobalt_status(raw_data)
+                short_lived = status in _SHORT_LIVED_COBALT_STATUSES
+                if raw_data is None and (video_url := cached_data.get("video_url")):
+                    url = urlsplit(video_url)
+                    short_lived = url.path.endswith("/tunnel") and bool(url.query)
+                if short_lived:
+                    # 只删仍与读取时一致的短链，不误删并发写入的正常直链。
+                    deleted = self.db.query(VideoCache).filter(
+                        VideoCache.id == cache_record.id,
+                        VideoCache.provider == cache_record.provider,
+                        VideoCache.video_data["provider"].as_string() == cached_data.get("provider"),
+                        VideoCache.video_data["raw_data"]["status"].as_string() == status,
+                        VideoCache.video_data["video_url"].as_string() == cached_data.get("video_url"),
+                    ).delete(synchronize_session=False)
+                    self.db.commit()
+                    if deleted:
+                        logger.info("删除旧的短命 Cobalt 缓存: {}:{}", platform, video_id)
+                    return None, None
+
+            # 从缓存数据构建VideoInfo对象
             video_info = VideoInfo(
                 video_id=cached_data.get("video_id", ""),
                 platform=cached_data.get("platform", ""),
@@ -99,8 +131,8 @@ class CacheService:
                 collect_count=cached_data.get("collect_count"),
                 create_time=datetime.fromisoformat(cached_data["create_time"]) if cached_data.get("create_time") else None,
                 publish_time=cached_data.get("publish_time"),
-                provider=cached_data.get("provider", cache_record.provider),  # 使用缓存记录的 provider
-                raw_data=cached_data.get("raw_data")
+                provider=provider,
+                raw_data=raw_data
             )
 
             logger.info(f"从缓存获取视频信息: {platform}:{video_id}")
@@ -136,14 +168,47 @@ class CacheService:
 
         quality = _normalize_quality(quality)
         try:
-            # 检查是否已存在缓存记录
-            existing_cache = self.db.query(VideoCache).filter(
+            cache_key = self.db.query(VideoCache).filter(
                 VideoCache.platform == platform,
                 VideoCache.video_id == video_id,
                 VideoCache.download_mode == download_mode,
                 VideoCache.quality == quality,
-            ).first()
+            )
+            if (
+                video_info.provider == "cobalt"
+                and _cobalt_status(video_info.raw_data) in _SHORT_LIVED_COBALT_STATUSES
+            ):
+                # 只清理旧短链或已过期记录，避免误删并发请求刚写入的有效直链。
+                # 删除失败沿用 cache_video 的 best-effort 约定（resolve.py 未对缓存写单独兜底）。
+                try:
+                    deleted = cache_key.filter(
+                        VideoCache.provider == "cobalt",
+                        or_(
+                            VideoCache.expires_at < datetime.now(timezone.utc),
+                            VideoCache.video_data["raw_data"]["status"].as_string().in_(
+                                _SHORT_LIVED_COBALT_STATUSES
+                            ),
+                            and_(
+                                VideoCache.video_data["raw_data"]["status"].as_string().is_(None),
+                                VideoCache.video_data["video_url"].as_string().like("%/tunnel?%"),
+                            ),
+                        ),
+                    ).delete(synchronize_session=False)
+                    self.db.commit()
+                except Exception as e:
+                    self.db.rollback()
+                    logger.warning(
+                        "COBALT-SHORT-LIVED-EVICT-FAILED platform={} video_id={} error={}",
+                        platform, video_id, e,
+                    )
+                    return False
+                logger.debug(
+                    "跳过短命 Cobalt 缓存并清理旧短链/过期记录: {}:{} deleted={}",
+                    platform, video_id, deleted,
+                )
+                return False
 
+            existing_cache = cache_key.first()
             # 准备缓存数据
             cache_data = video_info.to_dict()
 

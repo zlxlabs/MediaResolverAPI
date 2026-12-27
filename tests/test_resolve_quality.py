@@ -266,41 +266,37 @@ def test_twitter_quality_prefers_known_at_cap_over_unknown():
 
 
 @pytest.mark.asyncio
-async def test_cobalt_quality_is_mapped_to_upstream_video_quality(monkeypatch):
+@pytest.mark.parametrize(
+    ("quality", "expected"),
+    [("540p", "480"), ("720p", "720"), ("100p", "144"), ("8000p", "4320")],
+)
+async def test_cobalt_quality_is_mapped_to_upstream_video_quality(
+    monkeypatch, quality, expected
+):
     seen = []
-    payload = {"status": "redirect", "url": "https://cdn.example/video.mp4"}
 
-    class FakeResponse:
-        status_code = 200
-        text = json.dumps(payload)
-        headers = {"content-type": "application/json"}
+    def handle(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        return httpx.Response(
+            200, json={"status": "redirect", "url": "https://cdn.example/video.mp4"}
+        )
 
-        def json(self):
-            return payload
-
-    class FakeClient:
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return None
-
-        async def post(self, _url, **kwargs):
-            seen.append(kwargs["json"])
-            return FakeResponse()
-
-    monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: FakeClient())
+    real_client = httpx.AsyncClient
+    transport = httpx.MockTransport(handle)
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kwargs: real_client(transport=transport, **kwargs)
+    )
     provider = CobaltProvider()
     provider.api_base = "https://cobalt.example"
 
     await provider.fetch_video_info(
-        "twitter", "id", "https://x.com/u/status/id", quality="720p"
+        "twitter", "id", "https://x.com/u/status/id", quality=quality
     )
 
     assert seen == [
         {
             "url": "https://x.com/u/status/id",
-            "videoQuality": "720",
+            "videoQuality": expected,
         }
     ]
 
