@@ -179,10 +179,13 @@ def test_init_db_upgrades_old_usage_table_idempotently(log_engine):
 
     database.init_db()
     database.init_db()
+    with log_engine.begin() as connection:
+        # A rolled-back app still inserts only the columns it knows about.
+        connection.exec_driver_sql("INSERT INTO api_usage_log (provider) VALUES ('old_writer')")
     with database.session_scope() as db:
         db.add(UsageLog(provider="cobalt", attempts='[["cobalt", true]]'))
     with database.session_scope() as db:
         rows = db.query(UsageLog).order_by(UsageLog.id).all()
         assert [(row.provider, row.attempts) for row in rows] == [
-            ("legacy", None), ("cobalt", '[["cobalt", true]]'),
+            ("legacy", None), ("old_writer", None), ("cobalt", '[["cobalt", true]]'),
         ]

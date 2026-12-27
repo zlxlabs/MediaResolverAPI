@@ -116,14 +116,15 @@ class TestRecentRequests:
 class TestProviderHealth:
 
     def test_provider_health_with_data(self, authed_client, db):
-        _seed_usage_logs(db, count=5, provider="tikhub")
+        db.add(UsageLog(provider="tikhub", success=True))
+        db.commit()
         resp = authed_client.get("/api/dashboard/stats/provider-health")
         assert resp.status_code == 200
         data = resp.json()
         assert [p["provider"] for p in data] == ["cobalt", "justoneapi", "tikhub", "ytdlp"]
         tikhub = next(p for p in data if p["provider"] == "tikhub")
         assert tikhub["status"] == "healthy"
-        assert tikhub["total_calls"] == tikhub["successful_calls"] == 5
+        assert tikhub["total_calls"] == tikhub["successful_calls"] == 1
 
     def test_provider_health_no_data(self, authed_client):
         resp = authed_client.get("/api/dashboard/stats/provider-health")
