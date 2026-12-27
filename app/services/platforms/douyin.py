@@ -5,6 +5,7 @@
 from typing import Optional, Dict, Any
 from loguru import logger
 
+from ...utils.text_normalize import derive_short_title, normalize_native_title
 from .base import BasePlatformService, VideoInfo
 
 
@@ -68,8 +69,20 @@ class DouyinService(BasePlatformService):
 
             # 基础信息
             video_id = self._safe_get(aweme_detail, "aweme_id", "")
-            title = self._safe_get(aweme_detail, "item_title", "")
+            native_title = self._safe_get(aweme_detail, "item_title", "")
             description = self._safe_get(aweme_detail, "desc", "")
+            title = normalize_native_title(str(native_title)) or derive_short_title(
+                str(description)
+            )
+
+            duration_ms = self._safe_get(aweme_detail, "duration")
+            if duration_ms is None:
+                duration_ms = self._safe_get(aweme_detail, "video.duration")
+            if not isinstance(duration_ms, float):
+                duration_ms = self._parse_count(duration_ms)
+            duration = (
+                int(duration_ms) // 1000 if duration_ms is not None and duration_ms > 0 else None
+            )
 
             # 作者信息
             author = self._safe_get(aweme_detail, "author", {})
@@ -173,6 +186,7 @@ class DouyinService(BasePlatformService):
                 video_url=video_url,
                 width=width,
                 height=height,
+                duration=duration,
                 quality=quality_label,
                 view_count=view_count,
                 like_count=like_count,

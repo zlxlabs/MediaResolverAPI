@@ -57,6 +57,18 @@ def test_has_playable_uses_tiktok_parser_h264():
     assert info.quality == "h264_original"
 
 
+@pytest.mark.parametrize("fixture", ["app_v3_video", "app_v3_v2_video"])
+def test_parser_derives_title_from_full_caption(fixture):
+    raw = load(fixture)
+    caption = "长" * 41 + " #音乐\n完整第二行"
+    node = raw["data"].get("aweme_detail", raw["data"])
+    node["desc"] = caption
+    info = TikTokService("k", "b")._parse_response(raw)
+    assert info is not None
+    assert info.title == "长" * 39 + "…"
+    assert info.description == caption
+
+
 # ----------------------------- 端点降级链 -----------------------------
 
 def _provider_with(monkeypatch, mapping):

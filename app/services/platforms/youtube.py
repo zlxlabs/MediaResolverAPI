@@ -6,6 +6,7 @@ import re
 from typing import Optional, Dict, Any, List
 from loguru import logger
 
+from ...utils.text_normalize import normalize_native_title
 from .base import BasePlatformService, VideoInfo
 
 
@@ -96,7 +97,7 @@ class YouTubeService(BasePlatformService):
             return VideoInfo(
                 video_id=video_id,
                 platform="youtube",
-                title=title,
+                title=normalize_native_title(str(title)),
                 description=description,
                 author_name=author_name,
                 author_id=author_id,

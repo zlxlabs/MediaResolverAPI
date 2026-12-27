@@ -2,6 +2,7 @@
 
 from typing import Any, Dict, Optional
 
+from ...utils.text_normalize import normalize_native_title
 from ..providers.ytdlp import redact_playlist_url
 from .base import BasePlatformService, VideoInfo
 
@@ -44,7 +45,7 @@ class TwitterSpaceService(BasePlatformService):
         return VideoInfo(
             video_id=space_id,
             platform="twitter_space",
-            title=str(response_data.get("title") or ""),
+            title=normalize_native_title(str(response_data.get("title") or "")),
             description=str(response_data.get("description") or ""),
             author_name=str(response_data.get("uploader") or ""),
             author_id=str(response_data.get("uploader_id") or ""),

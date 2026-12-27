@@ -38,6 +38,23 @@ def test_parse_v2_real_response(service):
     assert info.like_count == 972
 
 
+@pytest.mark.parametrize("fixture", ["v1_by_url_video", "v2_post_info"])
+@pytest.mark.parametrize("has_caption", [True, False])
+def test_parser_derives_title_without_inventing_one(service, fixture, has_caption):
+    raw = load(fixture)
+    caption = "长" * 41 + " #完整话题\n完整第二行" if has_caption else ""
+    node = raw["data"]
+    if fixture == "v1_by_url_video":
+        edges = [{"node": {"text": caption}}] if has_caption else []
+        node["edge_media_to_caption"] = {"edges": edges}
+    else:
+        node["data"]["caption"] = {"text": caption} if has_caption else None
+    info = service._parse_response(raw)
+    assert info is not None
+    assert info.title == ("长" * 39 + "…" if has_caption else "")
+    assert info.description == caption
+
+
 def test_instagram_chain_uses_v2_not_dead_endpoint():
     """
     回归防护：instagram 多级链首端必须是 v2/fetch_post_info（code_or_url），

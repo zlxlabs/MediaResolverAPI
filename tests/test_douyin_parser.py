@@ -36,6 +36,40 @@ def test_parse_real_response_yields_video_url(service, fixture):
     assert info.video_url.startswith("http"), f"{fixture} 应有无水印直链"
     assert info.width > 0 and info.height > 0
     assert info.like_count == 120  # digg_count，跨端点一致
+    assert info.duration == 36
+
+
+@pytest.mark.parametrize(("detail_ms", "video_ms", "expected"), [
+    ("36934", 1000, 36),
+    (None, 999, 0),
+    (None, None, None),
+    (0, None, None),
+    (None, -1, None),
+    (1250.5, None, 1),
+])
+def test_duration_uses_detail_then_video_milliseconds(service, detail_ms, video_ms, expected):
+    raw = load("web_v1")
+    detail = raw["data"]["aweme_detail"]
+    detail.pop("duration")
+    detail["video"].pop("duration")
+    if detail_ms is not None:
+        detail["duration"] = detail_ms
+    if video_ms is not None:
+        detail["video"]["duration"] = video_ms
+    info = service._parse_response(raw)
+    assert info is not None and info.duration == expected
+
+
+@pytest.mark.parametrize("has_native", [True, False])
+def test_title_prefers_native_when_available_and_keeps_caption(service, has_native):
+    raw = load("web_v1")
+    detail = raw["data"]["aweme_detail"]
+    caption = "长" * 41 + "#话题\r\n第二行"
+    detail.update(desc=caption, item_title="原生\r\n#标题 @作者" if has_native else "")
+    info = service._parse_response(raw)
+    assert info is not None
+    assert info.title == ("原生 #标题 @作者" if has_native else "长" * 39 + "…")
+    assert info.description == caption
 
 
 def test_parse_hybrid_root_is_data_itself(service):

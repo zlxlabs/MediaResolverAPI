@@ -74,6 +74,28 @@ def test_parse_response_maps_sample_fields():
     assert "://" not in info.video_url
 
 
+@pytest.mark.parametrize("title_source", ["title_only", "description_only", "both"])
+def test_parser_keeps_long_caption_and_derives_wechat_title(title_source):
+    tags = " ".join(f"#话题{i}" for i in range(8))
+    caption = f"上集｜陈婧霏x小鹿x王越：人生只属于自己 {tags}\r\n" + "文" * 500
+    raw = load("detail")
+    raw["data"].update(
+        title=caption if title_source == "title_only" else "",
+        description=caption if title_source != "title_only" else "",
+    )
+    if title_source == "both":
+        raw["data"]["title"] = "长" * 41 + "\n#原生话题"
+
+    info = WechatChannelsService("k", "b")._parse_response(raw)
+
+    assert info is not None
+    if title_source == "both":
+        assert info.title == "长" * 39 + "…"
+    else:
+        assert info.title == "上集｜陈婧霏x小鹿x王越：人生只属于自己"
+    assert info.description == caption
+
+
 def test_parse_response_redacts_credentials_in_raw_data():
     info = WechatChannelsService("k", "b")._parse_response(load("detail"))
     assert info is not None and info.raw_data is not None
