@@ -6,6 +6,7 @@
 from typing import Optional
 from datetime import datetime, timedelta, timezone
 from urllib.parse import urlsplit
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 from loguru import logger
 
@@ -177,10 +178,32 @@ class CacheService:
                 video_info.provider == "cobalt"
                 and _cobalt_status(video_info.raw_data) in _SHORT_LIVED_COBALT_STATUSES
             ):
-                deleted = cache_key.delete(synchronize_session=False)
-                self.db.commit()
+                # 只清理旧短链或已过期记录，避免误删并发请求刚写入的有效直链。
+                # 删除失败沿用 cache_video 的 best-effort 约定（resolve.py 未对缓存写单独兜底）。
+                try:
+                    deleted = cache_key.filter(
+                        VideoCache.provider == "cobalt",
+                        or_(
+                            VideoCache.expires_at < datetime.now(timezone.utc),
+                            VideoCache.video_data["raw_data"]["status"].as_string().in_(
+                                _SHORT_LIVED_COBALT_STATUSES
+                            ),
+                            and_(
+                                VideoCache.video_data["raw_data"]["status"].as_string().is_(None),
+                                VideoCache.video_data["video_url"].as_string().like("%/tunnel?%"),
+                            ),
+                        ),
+                    ).delete(synchronize_session=False)
+                    self.db.commit()
+                except Exception as e:
+                    self.db.rollback()
+                    logger.warning(
+                        "COBALT-SHORT-LIVED-EVICT-FAILED platform={} video_id={} error={}",
+                        platform, video_id, e,
+                    )
+                    return False
                 logger.debug(
-                    "跳过短命 Cobalt 缓存并清除旧记录: {}:{} deleted={}",
+                    "跳过短命 Cobalt 缓存并清理旧短链/过期记录: {}:{} deleted={}",
                     platform, video_id, deleted,
                 )
                 return False

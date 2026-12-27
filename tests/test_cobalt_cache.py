@@ -1,6 +1,9 @@
 """Cobalt tunnel results must not become long-lived cache hits."""
 
+from datetime import datetime, timedelta, timezone
+
 import pytest
+from loguru import logger
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
 
@@ -57,15 +60,66 @@ def test_short_lived_refresh_evicts_only_its_exact_cache_key(db, monkeypatch, st
         ("twitter", "other-id", "video", ""),
         ("youtube", "id", "video", ""),
     }
-    for platform, video_id, mode, quality in siblings | {("twitter", "id", "video", "")}:
+    for platform, video_id, mode, quality in siblings:
         assert cache.cache_video(platform, video_id, old, "旧译文", mode, quality)
-    assert cache.get_cached_video("twitter", "id")[1] == "旧译文"
+    db.add(VideoCache(
+        platform="twitter", video_id="id", download_mode="video", quality="",
+        provider="cobalt", video_data=_adapt("tunnel").to_dict(), translated_desc="旧短链",
+    ))
+    db.commit()
 
     assert not cache.cache_video("twitter", "id", _adapt(status))
 
     keys = db.query(VideoCache.platform, VideoCache.video_id, VideoCache.download_mode, VideoCache.quality)
     assert set(keys) == siblings
     assert cache.get_cached_video("twitter", "id") == (None, None)
+
+
+def test_short_lived_refresh_keeps_concurrent_valid_cache_and_evicts_expired(db, monkeypatch):
+    monkeypatch.setattr(settings, "CACHE_ENABLED", True)
+    cache = CacheService(db)
+    assert cache.cache_video("twitter", "id", _adapt("redirect"), "并发新直链")
+
+    # 并发请求刚写入的正常 redirect 不能被后到的短命刷新误删。
+    assert not cache.cache_video("twitter", "id", _adapt("tunnel"))
+    hit, translation = cache.get_cached_video("twitter", "id")
+    assert hit is not None and hit.raw_data["status"] == "redirect"
+    assert translation == "并发新直链"
+
+    # 已过期的旧行可以被顺手清理。
+    row = db.query(VideoCache).one()
+    row.expires_at = datetime.now(timezone.utc) - timedelta(hours=1)
+    db.commit()
+    assert not cache.cache_video("twitter", "id", _adapt("tunnel"))
+    assert db.query(VideoCache).count() == 0
+
+
+def test_short_lived_evict_failure_warns_and_returns_best_effort(db, monkeypatch):
+    monkeypatch.setattr(settings, "CACHE_ENABLED", True)
+    db.add(VideoCache(
+        platform="twitter", video_id="id", download_mode="video", quality="",
+        provider="cobalt", video_data=_adapt("tunnel").to_dict(),
+    ))
+    db.commit()
+
+    def fail_delete(conn, cursor, statement, parameters, context, executemany):
+        if statement.startswith("DELETE FROM video_cache"):
+            raise RuntimeError("simulated delete failure")
+
+    event.listen(db.get_bind(), "before_cursor_execute", fail_delete)
+    warnings = []
+    sink = logger.add(warnings.append, level="WARNING", format="{message}")
+    try:
+        assert CacheService(db).cache_video("twitter", "id", _adapt("tunnel")) is False
+    finally:
+        logger.remove(sink)
+        event.remove(db.get_bind(), "before_cursor_execute", fail_delete)
+
+    assert len(warnings) == 1
+    assert "twitter" in warnings[0] and "id" in warnings[0]
+    assert "simulated delete failure" in warnings[0]
+    # 回滚后会话仍可用，旧行未被部分删除；best-effort 不向主解析抛错。
+    assert db.query(VideoCache).count() == 1
 
 
 @pytest.mark.parametrize(
