@@ -1,5 +1,6 @@
 """loguru 异常日志回归：保留 traceback，不崩溃、不展开局部变量。"""
 
+import re
 from io import StringIO
 
 import pytest
@@ -140,6 +141,8 @@ def test_setup_logging_keeps_traceback_without_leaking_request_token(monkeypatch
         app_log.name: app_log.read_text(encoding="utf-8"),
         error_log.name: error_log.read_text(encoding="utf-8"),
     }.items():
+        # 控制台会在异常名、冒号和消息之间插入 ANSI 颜色码。
+        output = re.sub(r"\x1b\[[0-9;]*m", "", output)
         assert "Traceback (most recent call last):" in output, sink
         assert "ValueError: empty separator" in output, sink
         assert token not in output, sink
