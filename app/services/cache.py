@@ -134,6 +134,15 @@ class CacheService:
         if not settings.CACHE_ENABLED:
             return False
 
+        raw_data = video_info.raw_data
+        if (
+            video_info.provider == "cobalt"
+            and isinstance(raw_data, dict)
+            and raw_data.get("status") == "tunnel"
+        ):
+            logger.debug("跳过短时有效的 Cobalt tunnel 缓存: {}:{}", platform, video_id)
+            return False
+
         quality = _normalize_quality(quality)
         try:
             # 检查是否已存在缓存记录
