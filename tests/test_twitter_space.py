@@ -480,6 +480,16 @@ class TestTwitterSpaceServiceMapping:
         assert info.author_name == "Adrian Punk"
         assert info.author_id == "AdrianPunk115"
 
+    def test_normalizes_space_title_without_touching_description(self):
+        description = "完整描述\r\n#标签\n" + "文" * 100
+        info = self._parse(_meta() | {
+            "title": "#Tag\n@me " + "A" * 81,
+            "description": description,
+        })
+        assert info is not None
+        assert info.title == "#Tag @me " + "A" * 70 + "…"
+        assert info.description == description
+
     def test_contract_tolerates_null_duration_and_missing_like_count(self):
         """design 不变式 4：duration 缺失或为 null、like_count 键不存在时映射 None 不报错。
 

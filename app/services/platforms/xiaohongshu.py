@@ -18,6 +18,7 @@ from typing import Optional, Dict, Any
 
 from loguru import logger
 
+from ...utils.text_normalize import derive_short_title, normalize_native_title
 from .base import BasePlatformService, VideoInfo
 
 
@@ -150,8 +151,9 @@ class XiaohongshuService(BasePlatformService):
 
             create_time = self._parse_timestamp(self._pick(node, "time"))
 
-            title = self._pick(node, "title", default="") or (
-                description[:50] + "..." if len(description) > 50 else description
+            native_title = self._pick(node, "title", default="")
+            title = normalize_native_title(str(native_title)) or derive_short_title(
+                str(description)
             )
 
             return VideoInfo(

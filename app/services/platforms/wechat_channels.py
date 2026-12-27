@@ -13,6 +13,7 @@ from typing import Any, Dict, Optional
 
 from loguru import logger
 
+from ...utils.text_normalize import derive_short_title
 from ..url_parser import extract_wechat_channels_sph_code
 from .base import BasePlatformService, VideoInfo
 
@@ -133,11 +134,17 @@ class WechatChannelsService(BasePlatformService):
             # 相对路径：缓存里不含 host。绝对地址由 API 层按请求补全。
             video_url = f"/api/stream/wechat_channels/{sph_code}"
 
+            raw_title = str(node.get("title") or "")
+            raw_description = str(node.get("description") or "")
+            if raw_title and raw_description and raw_title not in raw_description:
+                description = f"{raw_title}\n{raw_description}"
+            else:
+                description = raw_description or raw_title
             return VideoInfo(
                 video_id=video_id,
                 platform="wechat_channels",
-                title=node.get("title") or "",
-                description=node.get("description") or "",
+                title=derive_short_title(raw_title) or derive_short_title(raw_description),
+                description=description,
                 author_name=node.get("nickname") or "",
                 author_id=author_id,
                 video_url=video_url,

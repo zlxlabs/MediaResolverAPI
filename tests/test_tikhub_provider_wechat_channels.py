@@ -74,6 +74,69 @@ def test_parse_response_maps_sample_fields():
     assert "://" not in info.video_url
 
 
+@pytest.mark.parametrize("title_source", ["title_only", "description_only", "both"])
+def test_parser_keeps_long_caption_and_derives_wechat_title(title_source):
+    tags = " ".join(f"#话题{i}" for i in range(8))
+    caption = f"上集｜陈婧霏x小鹿x王越：人生只属于自己 {tags}\r\n" + "文" * 500
+    raw = load("detail")
+    raw["data"].update(
+        title=caption if title_source == "title_only" else "",
+        description=caption if title_source != "title_only" else "",
+    )
+    if title_source == "both":
+        raw["data"]["title"] = "长" * 41 + "\n#原生话题"
+
+    info = WechatChannelsService("k", "b")._parse_response(raw)
+
+    assert info is not None
+    if title_source == "both":
+        raw_title = raw["data"]["title"]
+        assert info.title == "长" * 39 + "…"
+        assert info.description == f"{raw_title}\n{caption}"
+    else:
+        assert info.title == "上集｜陈婧霏x小鹿x王越：人生只属于自己"
+        assert info.description == caption
+
+
+@pytest.mark.parametrize(
+    ("raw_title", "raw_description", "expected_title", "expected_description"),
+    [
+        (
+            "独立完整标题正文 " * 10,
+            "另一段完整描述正文\n#话题",
+            "独立完整标题正文 独立完整标题正文 独立完整标题正文 独立完整标题正文 独立完整标…",
+            ("独立完整标题正文 " * 10) + "\n" + "另一段完整描述正文\n#话题",
+        ),
+        (
+            "#纯话题 @someone https://t.co/abc",
+            "可用描述第一行\n第二行 #话题",
+            "可用描述第一行",
+            "#纯话题 @someone https://t.co/abc\n可用描述第一行\n第二行 #话题",
+        ),
+        (
+            "短标题",
+            "短标题\n正文剩余部分 #话题",
+            "短标题",
+            "短标题\n正文剩余部分 #话题",
+        ),
+    ],
+)
+def test_parser_preserves_both_distinct_texts_and_falls_back_empty_title(
+    raw_title, raw_description, expected_title, expected_description
+):
+    raw = load("detail")
+    raw["data"].update(title=raw_title, description=raw_description)
+
+    info = WechatChannelsService("k", "b")._parse_response(raw)
+
+    assert info is not None
+    assert "\n" not in info.title
+    assert info.title == expected_title
+    assert info.description == expected_description
+    assert raw_description in info.description
+    assert raw_title in info.description
+
+
 def test_parse_response_redacts_credentials_in_raw_data():
     info = WechatChannelsService("k", "b")._parse_response(load("detail"))
     assert info is not None and info.raw_data is not None

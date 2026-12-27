@@ -61,6 +61,19 @@ def test_parser_v2_streamingdata_schema():
     assert info.title == "youtube test (v2)"
 
 
+@pytest.mark.parametrize("fixture", ["web_video", "web_v2_video"])
+def test_parser_normalizes_youtube_title_without_touching_description(fixture):
+    raw = load(fixture)
+    node = raw["data"].get("videoDetails", raw["data"])
+    description = "完整描述\r\n#标签\n" + "文" * 100
+    node["title"] = "#Tag\n@me " + "A" * 81
+    node["shortDescription" if fixture == "web_v2_video" else "description"] = description
+    info = YouTubeService("k", "b")._parse_response(raw)
+    assert info is not None
+    assert info.title == "#Tag @me " + "A" * 70 + "…"
+    assert info.description == description
+
+
 # ----------------------------- 端点降级链 -----------------------------
 
 def _provider_with(monkeypatch, mapping):

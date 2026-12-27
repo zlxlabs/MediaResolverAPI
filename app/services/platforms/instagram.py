@@ -5,6 +5,7 @@ Instagram平台解析服务
 from typing import Optional, Dict, Any
 from loguru import logger
 
+from ...utils.text_normalize import derive_short_title
 from .base import BasePlatformService, VideoInfo
 
 
@@ -46,7 +47,6 @@ class InstagramService(BasePlatformService):
 
             # 基础信息
             post_id = self._safe_get(data, "id", "")
-            shortcode = self._safe_get(data, "shortcode", "")
 
             # 作者信息
             owner = self._safe_get(data, "owner", {})
@@ -83,15 +83,10 @@ class InstagramService(BasePlatformService):
                 if not create_time:
                     logger.warning(f"Failed to parse timestamp: {taken_at_timestamp}")
 
-            # 生成标题
-            title = description[:50] + "..." if len(description) > 50 else description
-            if not title:
-                title = f"Instagram Video - {shortcode}"
-
             return VideoInfo(
                 video_id=post_id,
                 platform="instagram",
-                title=title,
+                title=derive_short_title(str(description)),
                 description=description,
                 author_name=author_name,
                 author_id=author_id,
@@ -147,7 +142,6 @@ class InstagramService(BasePlatformService):
 
             # 基础信息
             post_id = self._safe_get(data, "id", "") or self._safe_get(data, "pk", "")
-            shortcode = self._safe_get(data, "code", "")
 
             # 作者信息
             user = self._safe_get(data, "user", {})
@@ -176,15 +170,10 @@ class InstagramService(BasePlatformService):
                 if not create_time:
                     logger.warning(f"Failed to parse timestamp: {taken_at_timestamp}")
 
-            # 生成标题
-            title = description[:50] + "..." if len(description) > 50 else description
-            if not title:
-                title = f"Instagram Video - {shortcode}"
-
             return VideoInfo(
                 video_id=post_id,
                 platform="instagram",
-                title=title,
+                title=derive_short_title(str(description)),
                 description=description,
                 author_name=author_name,
                 author_id=author_id,

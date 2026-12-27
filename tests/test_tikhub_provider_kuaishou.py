@@ -86,6 +86,16 @@ def test_parser_id_and_author_are_str_from_correct_fields(fixture):
     assert isinstance(info.author_id, str)
 
 
+def test_parser_derives_title_without_truncating_kuaishou_caption():
+    raw = load("web_v2_video")
+    caption = "长" * 41 + "#快手话题\n完整第二行"
+    raw["data"]["photo"]["caption"] = caption
+    info = KuaishouService("k", "b")._parse_response(raw)
+    assert info is not None
+    assert info.title == "长" * 39 + "…"
+    assert info.description == caption
+
+
 def test_parsed_info_passes_response_model_validation():
     """直接复现并守护生产故障：快手解析结果须能通过 VideoInfoResponse(pydantic) 校验。"""
     from app.api.resolve import _build_response

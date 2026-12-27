@@ -6,6 +6,7 @@ from email.utils import parsedate_to_datetime
 from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
+from ...utils.text_normalize import derive_short_title
 from .base import BasePlatformService, VideoInfo
 
 
@@ -94,7 +95,9 @@ class TwitterService(BasePlatformService):
             except (ValueError, TypeError):
                 duration = None
 
-        title = str(data.get("display_text") or data.get("text") or "")
+        title = derive_short_title(str(data.get("display_text") or "")) or derive_short_title(
+            str(data.get("text") or "")
+        )
         created_at = self._parse_created_at(data.get("created_at"))
         author = data.get("author")
         author = author if isinstance(author, dict) else {}

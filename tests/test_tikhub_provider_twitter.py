@@ -20,6 +20,34 @@ def load(name: str) -> dict:
     return json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
 
 
+@pytest.mark.parametrize("text_source", ["both", "text", "display_text"])
+def test_parser_uses_display_title_and_preserves_full_tweet(text_source):
+    raw = load("tweet_video")
+    full = "A" * 81 + " #full\n全文第二行"
+    display = "B" * 81 + " @handle\u2028显示文案第二行"
+    raw["data"].update(
+        text=full if text_source != "display_text" else "",
+        display_text=display if text_source != "text" else "",
+    )
+    info = TwitterService("k", "b")._parse_response(raw)
+    assert info is not None
+    assert info.title == ("A" if text_source == "text" else "B") * 79 + "…"
+    assert info.description == (display if text_source == "display_text" else full)
+
+
+def test_parser_falls_back_to_text_when_display_text_derives_empty_title():
+    raw = load("tweet_video")
+    full = "正文里的有效标题与详情\n第二行 #话题"
+    display = "#纯话题 @someone https://t.co/abc"
+    raw["data"].update(text=full, display_text=display)
+
+    info = TwitterService("k", "b")._parse_response(raw)
+
+    assert info is not None
+    assert info.title == "正文里的有效标题与详情"
+    assert info.description == full
+
+
 def test_parser_picks_highest_mp4():
     info = TwitterService("k", "b")._parse_response(load("tweet_video"))
     assert info is not None

@@ -8,6 +8,7 @@ from datetime import datetime
 from typing import Optional, Dict, Any
 from loguru import logger
 
+from ...utils.text_normalize import derive_short_title
 from .base import BasePlatformService, VideoInfo
 
 
@@ -93,7 +94,6 @@ class TikTokService(BasePlatformService):
 
             # Basic info
             video_id = self._safe_get(data_source, "aweme_id", "")
-            title = self._safe_get(data_source, "desc", "")
             description = self._safe_get(data_source, "desc", "")
 
             # Author info
@@ -190,7 +190,7 @@ class TikTokService(BasePlatformService):
             return VideoInfo(
                 video_id=video_id,
                 platform="tiktok",
-                title=title,
+                title=derive_short_title(str(description)),
                 description=description,
                 author_name=author_name,
                 author_id=author_id,

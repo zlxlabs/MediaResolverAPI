@@ -5,6 +5,7 @@
 from typing import Optional, Dict, Any
 from loguru import logger
 
+from ...utils.text_normalize import derive_short_title
 from .base import BasePlatformService, VideoInfo
 
 
@@ -67,8 +68,7 @@ class KuaishouService(BasePlatformService):
                 or self._safe_get(photo, "id", "")
                 or ""
             )
-            caption = self._safe_get(photo, "caption", "")
-            description = caption  # 快手的caption就是描述
+            description = self._safe_get(photo, "caption", "")
 
             # 作者信息（userEid 为稳定字符串 id，优先；userId 为 int 兜底并 str 化）
             user_name = self._safe_get(photo, "userName", "")
@@ -154,13 +154,10 @@ class KuaishouService(BasePlatformService):
                 if not create_time:
                     logger.warning(f"无法解析快手创建时间: {timestamp_ms}")
 
-            # 快手没有明确的标题字段，使用描述前50个字符作为标题
-            title = description[:50] + "..." if len(description) > 50 else description
-
             return VideoInfo(
                 video_id=video_id,
                 platform="kuaishou",
-                title=title,
+                title=derive_short_title(str(description)),
                 description=description,
                 author_name=user_name,
                 author_id=user_id,

@@ -61,6 +61,19 @@ def test_parse_old_schema_regression(svc):
     assert info.width == 1080  # 旧结构只有 weight
 
 
+@pytest.mark.parametrize("has_native", [True, False])
+def test_title_prefers_native_when_available_and_keeps_xhs_caption(svc, has_native):
+    raw = load("app_v2_video")
+    caption = "长" * 41 + " #完整话题\n完整第二行"
+    raw["data"]["data"][0].update(
+        desc=caption, title="原生\n#标题 @作者" if has_native else ""
+    )
+    info = svc._parse_response(raw)
+    assert info is not None
+    assert info.title == ("原生 #标题 @作者" if has_native else "长" * 39 + "…")
+    assert info.description == caption
+
+
 def test_parse_image_note_returns_none(svc):
     """图文笔记无视频流 → 解析返回 None。"""
     assert svc._parse_response(load("image_note")) is None
