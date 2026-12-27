@@ -1,4 +1,4 @@
-"""loguru 异常日志安全性测试：含花括号不崩溃且保留完整 traceback。"""
+"""loguru 异常日志回归：保留 traceback，不崩溃、不展开局部变量。"""
 
 from io import StringIO
 
@@ -6,6 +6,8 @@ import pytest
 from loguru import logger
 
 import app.main as main_mod
+from app.core.config import settings
+from app.core.logging import setup_logging
 from app.services.adapters.tikhub_adapter import TikHubAdapter
 from app.services.platforms.tiktok import TikTokService
 from app.services.video_resolver import VideoResolver, VideoResolverError
@@ -109,3 +111,35 @@ def test_tikhub_adapter_logs_traceback_with_braces(monkeypatch):
     assert "Failed to adapt TikHub response: tikhub {'y': 3}" in logged
     assert "Traceback (most recent call last):" in logged
     assert "RuntimeError: tikhub {'y': 3}" in logged
+
+
+def test_setup_logging_keeps_traceback_without_leaking_request_token(monkeypatch, tmp_path, capsys):
+    monkeypatch.setattr(settings, "LOG_FILE_PATH", str(tmp_path))
+    monkeypatch.setattr(settings, "LOG_LEVEL", "INFO")
+    # setup_logging 会移除已有 handler；临时换 core 保留原 handler 供 teardown 恢复。
+    monkeypatch.setattr(logger, "_core", type(logger._core)())
+    token = "synthetic-secret-request-token"
+
+    def fail_request():
+        request_url = f"https://example.test/video?token={token}"
+        request_url.split("")  # ValueError 的消息不含 URL，但 diagnose 会打印变量。
+
+    try:
+        setup_logging()
+        try:
+            fail_request()
+        except ValueError as exc:
+            logger.opt(exception=exc).error("request failed")
+    finally:
+        logger.remove()
+
+    app_log, = tmp_path.glob("app_*.log")
+    error_log, = tmp_path.glob("error_*.log")
+    for sink, output in {
+        "stdout": capsys.readouterr().out,
+        app_log.name: app_log.read_text(encoding="utf-8"),
+        error_log.name: error_log.read_text(encoding="utf-8"),
+    }.items():
+        assert "Traceback (most recent call last):" in output, sink
+        assert "ValueError: empty separator" in output, sink
+        assert token not in output, sink

@@ -46,7 +46,7 @@ def extract_domain(url: str) -> Optional[str]:
 
 def is_chinese_text(text: str) -> bool:
     """
-    检测文本是否主要包含中文字符
+    判断文本是否以中文为主，允许中文中夹少量日文专名。
 
     Args:
         text: 待检测的文本
@@ -57,13 +57,22 @@ def is_chinese_text(text: str) -> bool:
     if not text:
         return False
 
-    # 中文字符的Unicode范围
-    chinese_pattern = re.compile(r'[\u4e00-\u9fff]')
-    chinese_chars = len(chinese_pattern.findall(text))
     total_chars = len(text.strip())
-
-    if total_chars == 0:
+    chinese_chars = len(re.findall(r"[\u4e00-\u9fff]", text))
+    if not total_chars or chinese_chars / total_chars <= 0.3:
         return False
 
-    # 如果中文字符占比超过30%，认为是中文文本
-    return (chinese_chars / total_chars) > 0.3
+    if re.search(r"[\u1100-\u11ff\u3131-\u318e\uac00-\ud7a3]", text):
+        return False
+
+    # 长音符只在紧随片假名时计入，不把独立的 ー 或中点 ・ 当作日语证据。
+    kana = re.findall(
+        r"[\u3041-\u3096]|[\u30a1-\u30fa\uff66-\uff6f\uff71-\uff9d][\u30fc\uff70]?",
+        text,
+    )
+    if kana == ["の"]:
+        return True  # 单个 の 也常见于中文文案装饰。
+
+    # 只在汉字和假名间比较，避免标点/数字稀释证据，保留中文译文中的少量专名。
+    kana_chars = sum(map(len, kana))
+    return kana_chars / (chinese_chars + kana_chars) < 0.2
