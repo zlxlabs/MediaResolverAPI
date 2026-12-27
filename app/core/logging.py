@@ -26,7 +26,8 @@ def setup_logging():
                "<level>{level: <8}</level> | "
                "<cyan>{name}</cyan>:<cyan>{function}</cyan>:<cyan>{line}</cyan> | "
                "<level>{message}</level>",
-        colorize=True
+        colorize=True,
+        diagnose=False,
     )
 
     # 确保日志目录存在
@@ -41,7 +42,8 @@ def setup_logging():
         rotation="1 day",
         retention=f"{settings.LOG_RETENTION_DAYS} days",
         compression="zip",
-        encoding="utf-8"
+        encoding="utf-8",
+        diagnose=False,
     )
 
     # 添加错误日志文件
@@ -52,7 +54,8 @@ def setup_logging():
         rotation="1 day",
         retention=f"{settings.LOG_RETENTION_DAYS} days",
         compression="zip",
-        encoding="utf-8"
+        encoding="utf-8",
+        diagnose=False,
     )
 
     return logger
