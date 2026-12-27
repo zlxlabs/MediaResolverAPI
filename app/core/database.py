@@ -79,7 +79,14 @@ def init_db():
     """
     初始化数据库，创建所有表
     """
-    Base.metadata.create_all(bind=engine)
+    from ..models.usage_log import UsageLog
     from ..models.video_cache import ensure_video_cache_schema
 
+    Base.metadata.create_all(bind=engine)
     ensure_video_cache_schema(engine)
+    if engine.dialect.name == "sqlite":
+        table = UsageLog.__tablename__
+        with engine.begin() as connection:
+            columns = connection.exec_driver_sql(f"PRAGMA table_info({table})").all()
+            if not any(column[1] == "attempts" for column in columns):
+                connection.exec_driver_sql(f"ALTER TABLE {table} ADD COLUMN attempts TEXT")

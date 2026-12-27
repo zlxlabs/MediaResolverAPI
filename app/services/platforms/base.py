@@ -50,6 +50,9 @@ class VideoInfo:
     # 原始数据
     raw_data: Optional[Dict[str, Any]] = None
 
+    # 单次解析的瞬态统计，不进入 to_dict() 或缓存。
+    provider_attempts: Optional[list[tuple[str, bool]]] = None
+
     def to_dict(self) -> Dict[str, Any]:
         """转换为字典格式"""
         return {
