@@ -95,7 +95,9 @@ class TwitterService(BasePlatformService):
             except (ValueError, TypeError):
                 duration = None
 
-        title = derive_short_title(str(data.get("display_text") or data.get("text") or ""))
+        title = derive_short_title(str(data.get("display_text") or "")) or derive_short_title(
+            str(data.get("text") or "")
+        )
         created_at = self._parse_created_at(data.get("created_at"))
         author = data.get("author")
         author = author if isinstance(author, dict) else {}

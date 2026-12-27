@@ -75,14 +75,15 @@ class DouyinService(BasePlatformService):
                 str(description)
             )
 
-            duration_ms = self._safe_get(aweme_detail, "duration")
-            if duration_ms is None:
-                duration_ms = self._safe_get(aweme_detail, "video.duration")
-            if not isinstance(duration_ms, float):
-                duration_ms = self._parse_count(duration_ms)
-            duration = (
-                int(duration_ms) // 1000 if duration_ms is not None and duration_ms > 0 else None
-            )
+            duration = None
+            for raw_ms in (
+                self._safe_get(aweme_detail, "duration"),
+                self._safe_get(aweme_detail, "video.duration"),
+            ):
+                duration_ms = raw_ms if isinstance(raw_ms, float) else self._parse_count(raw_ms)
+                if duration_ms is not None and duration_ms > 0:
+                    duration = int(duration_ms) // 1000
+                    break
 
             # 作者信息
             author = self._safe_get(aweme_detail, "author", {})

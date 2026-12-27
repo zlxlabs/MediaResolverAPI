@@ -46,6 +46,12 @@ def test_parse_real_response_yields_video_url(service, fixture):
     (0, None, None),
     (None, -1, None),
     (1250.5, None, 1),
+    (0, 42000, 42),
+    (-5000, 42000, 42),
+    ("not-a-number", 42000, 42),
+    ("", 42000, 42),
+    (-1, 0, None),
+    ("bad", "also-bad", None),
 ])
 def test_duration_uses_detail_then_video_milliseconds(service, detail_ms, video_ms, expected):
     raw = load("web_v1")

@@ -135,11 +135,15 @@ class WechatChannelsService(BasePlatformService):
             video_url = f"/api/stream/wechat_channels/{sph_code}"
 
             raw_title = str(node.get("title") or "")
-            description = str(node.get("description") or raw_title)
+            raw_description = str(node.get("description") or "")
+            if raw_title and raw_description and raw_title not in raw_description:
+                description = f"{raw_title}\n{raw_description}"
+            else:
+                description = raw_description or raw_title
             return VideoInfo(
                 video_id=video_id,
                 platform="wechat_channels",
-                title=derive_short_title(raw_title or description),
+                title=derive_short_title(raw_title) or derive_short_title(raw_description),
                 description=description,
                 author_name=node.get("nickname") or "",
                 author_id=author_id,
