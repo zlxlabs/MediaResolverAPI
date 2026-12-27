@@ -4,6 +4,7 @@
 
 import re
 from typing import Optional
+from unicodedata import normalize
 from urllib.parse import urlparse
 
 
@@ -46,7 +47,7 @@ def extract_domain(url: str) -> Optional[str]:
 
 def is_chinese_text(text: str) -> bool:
     """
-    判断文本是否以中文为主，允许中文中夹少量日文专名。
+    判断文本是否以中文为主，允许中文中夹少量假名或韩文。
 
     Args:
         text: 待检测的文本
@@ -62,17 +63,12 @@ def is_chinese_text(text: str) -> bool:
     if not total_chars or chinese_chars / total_chars <= 0.3:
         return False
 
-    if re.search(r"[\u1100-\u11ff\u3131-\u318e\uac00-\ud7a3]", text):
-        return False
-
-    # 长音符只在紧随片假名时计入，不把独立的 ー 或中点 ・ 当作日语证据。
-    kana = re.findall(
-        r"[\u3041-\u3096]|[\u30a1-\u30fa\uff66-\uff6f\uff71-\uff9d][\u30fc\uff70]?",
-        text,
+    # 长音符只在紧随假名时计入；NFC 将分解的韩文音节合成后再计数。
+    non_zh = re.findall(
+        r"[\u3041-\u3096\u30a1-\u30fa\uff66-\uff6f\uff71-\uff9d][\u30fc\uff70]?"
+        r"|[\uac00-\ud7af]",
+        normalize("NFC", text),
     )
-    if kana == ["の"]:
-        return True  # 单个 の 也常见于中文文案装饰。
-
-    # 只在汉字和假名间比较，避免标点/数字稀释证据，保留中文译文中的少量专名。
-    kana_chars = sum(map(len, kana))
-    return kana_chars / (chinese_chars + kana_chars) < 0.2
+    # 标点、数字和孤立的长音符不稀释假名与韩文的合计占比。
+    non_zh_chars = sum(map(len, non_zh))
+    return non_zh_chars / (non_zh_chars + chinese_chars) < 0.1
