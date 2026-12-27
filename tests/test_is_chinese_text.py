@@ -36,7 +36,11 @@ def test_english_and_empty_text_are_not_chinese():
         "今天出門散步順路買菜の한",  # 假名和韩文各自不足 10%，合计超过门槛。
         "我的の日常分享记录",
         "咖啡の店",
-        "这是ヨルシカ的新专辑《盗作》介绍，收录了14首歌曲，非常值得一听。",
+        "这是ヨルシカ的新专辑《盗作》介绍，收录了14首歌曲，非常值得一听。",  # 4 个假名 >= 2。
+        "本日東京駅周辺交通案内図自動販売機設置場所の近く",  # 2 个假名、占比 <10%，凭 >=2 判非中文。
+        "中文测试ᄒ",  # 未合成音节的 Conjoining Jamo。
+        "中文测试ㄱ",  # Compatibility Jamo 高占比。
+        "新品發布，ㄱㄴㄷ",
         "新商品限定品を",
     ],
 )
@@ -52,10 +56,7 @@ def test_text_with_non_chinese_characters_at_or_above_threshold_requires_transla
         "我的の日常生活分享记录",
         "今天太開心分享日常記錄한",
         "今天太開心分享日常記錄한",
-        (
-            "这是ヨルシカ的新专辑《盗作》介绍，收录了14首歌曲，非常值得一听。"
-            "新专辑的旋律和歌词都十分细腻，适合在夜晚安静地聆听。"
-        ),
+        "今天太開心分享日常記錄ㄱ",  # 单个 Jamo 占比 <10% 仍为中文。
     ],
 )
 def test_chinese_text_keeps_decorations_and_sparse_kana_or_hangul(text):

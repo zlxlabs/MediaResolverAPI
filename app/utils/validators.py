@@ -63,12 +63,12 @@ def is_chinese_text(text: str) -> bool:
     if not total_chars or chinese_chars / total_chars <= 0.3:
         return False
 
-    # 长音符只在紧随假名时计入；NFC 将分解的韩文音节合成后再计数。
+    # 长音符只在紧随假名时计入；NFC 将分解的韩文音节合成后再计数，另计 Jamo。
     non_zh = re.findall(
         r"[\u3041-\u3096\u30a1-\u30fa\uff66-\uff6f\uff71-\uff9d][\u30fc\uff70]?"
-        r"|[\uac00-\ud7af]",
+        r"|[\u1100-\u11ff\u3130-\u318f\uac00-\ud7af]",
         normalize("NFC", text),
     )
     # 标点、数字和孤立的长音符不稀释假名与韩文的合计占比。
     non_zh_chars = sum(map(len, non_zh))
-    return non_zh_chars / (non_zh_chars + chinese_chars) < 0.1
+    return non_zh_chars < 2 and non_zh_chars / (non_zh_chars + chinese_chars) < 0.1
