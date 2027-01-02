@@ -6,7 +6,7 @@ from datetime import datetime, timedelta, timezone
 from sqlalchemy import Column, Integer, String, DateTime, JSON, Index, Text
 from sqlalchemy.sql import func
 
-from ..core.database import Base
+from ..core.base import Base
 from ..core.config import settings
 
 
