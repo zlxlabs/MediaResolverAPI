@@ -7,7 +7,7 @@ Records each resolve request for statistics and monitoring.
 from sqlalchemy import Column, Integer, String, Boolean, DateTime, Index, Text
 from sqlalchemy.sql import func
 
-from ..core.database import Base
+from ..core.base import Base
 
 
 class UsageLog(Base):

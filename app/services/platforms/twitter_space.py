@@ -3,7 +3,7 @@
 from typing import Any, Dict, Optional
 
 from ...utils.text_normalize import normalize_native_title
-from ..providers.ytdlp import redact_playlist_url
+from ...utils.url_redaction import redact_playlist_url
 from .base import BasePlatformService, VideoInfo
 
 

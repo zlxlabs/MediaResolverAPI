@@ -6,9 +6,9 @@ from contextlib import contextmanager
 import sqlite3
 
 from sqlalchemy import create_engine, event
-from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import sessionmaker
 
+from .base import Base
 from .config import settings
 
 
@@ -45,8 +45,16 @@ configure_sqlite_engine(engine)
 # 会话工厂
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 
-# 数据库模型基类
-Base = declarative_base()
+# Re-exported from app.core.base for backwards compatibility.
+__all__ = [
+    "Base",
+    "SessionLocal",
+    "configure_sqlite_engine",
+    "engine",
+    "get_db",
+    "init_db",
+    "session_scope",
+]
 
 
 def get_db():
