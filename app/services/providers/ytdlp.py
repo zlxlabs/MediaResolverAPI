@@ -19,6 +19,7 @@ from yt_dlp.networking.exceptions import HTTPError as YtdlpHTTPError
 from yt_dlp.utils import DownloadError
 
 from ...core.config import settings
+from ...utils.url_redaction import redact_playlist_url
 from .base import BaseProvider, ProviderError, TerminalError, VideoNotFoundError
 
 
@@ -51,8 +52,6 @@ _LOGIN_MARKERS = (
     "authentication",
     "cookies",
 )
-
-_PLAYLIST_URL_RE = re.compile(r"https?://\S*pscp\.tv\S*")
 
 # 提取专用有界线程池：wait_for 超时杀不掉已运行的线程（Python 线程不可终止），
 # 卡住的提取会占用 worker 直至 socket_timeout 自尽。专用池把泄漏封在 twitter_space
@@ -93,11 +92,6 @@ _EXTRACT_EXECUTOR = _ExtractExecutor(max_workers=4, thread_name_prefix="ytdlp-ex
 # （gate primary round-7 major）。门闩满时新请求立即 502 fail fast；
 # 已提交条目的许可在出队跳过或执行完毕时归还；请求超时不会直接释放许可。
 _EXTRACT_GATE = threading.Semaphore(8)
-
-
-def redact_playlist_url(text: str) -> str:
-    """短命 playlist URL 不得进任何错误消息/API 响应（design 不变式 2）。"""
-    return _PLAYLIST_URL_RE.sub("[redacted-playlist-url]", text)
 
 
 class YtdlpProvider(BaseProvider):
